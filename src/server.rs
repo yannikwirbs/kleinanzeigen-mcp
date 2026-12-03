@@ -118,6 +118,9 @@ pub struct FolderArgs {
     /// Extra category attributes, e.g. {"Farbe": "Schwarz"}.
     #[serde(default)]
     pub attributes: Option<std::collections::BTreeMap<String, String>>,
+    /// Postcode, if the account has no address or the item is elsewhere (overrides PLZ: in the file).
+    #[serde(default)]
+    pub zip_code: Option<String>,
     /// true (default): fill the form but don't submit. false: submit.
     #[serde(default = "default_true")]
     pub dry_run: bool,
@@ -481,6 +484,9 @@ impl KleinanzeigenServer {
         }
         if let Some(attrs) = a.attributes {
             ad.attributes.extend(attrs);
+        }
+        if let Some(z) = a.zip_code {
+            ad.zip_code = Some(z);
         }
         let dry = a.dry_run;
         let r = self

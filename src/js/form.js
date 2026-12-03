@@ -228,6 +228,42 @@
       ).length;
     },
 
+    uploaderReady() {
+      const input = document.querySelector('input[type="file"]');
+      // Astro removes the "ssr" attribute once the island is hydrated and its handlers are attached.
+      return !!input && !input.closest("astro-island[ssr]");
+    },
+
+    // Fallback: hand a file to the uploader the same way a drop/selection would.
+    addFileFromBase64(name, mime, b64) {
+      const input = document.querySelector('input[type="file"]');
+      if (!input) return false;
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const dt = new DataTransfer();
+      dt.items.add(new File([bytes], name, { type: mime }));
+      input.files = dt.files;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+      return true;
+    },
+
+    uploadInfo() {
+      const input = document.querySelector('input[type="file"]');
+      const label = [...document.querySelectorAll("label, div, span")].find(
+        (e) => e.children.length === 0 && /^Bilder/.test(e.textContent.trim()),
+      );
+      let area = label;
+      for (let i = 0; i < 4 && area?.parentElement; i++) area = area.parentElement;
+      return {
+        inputFound: !!input,
+        filesOnInput: input?.files?.length ?? null,
+        fileNames: input?.files ? [...input.files].map((f) => `${f.name} (${Math.round(f.size / 1024)} KB)`) : [],
+        thumbnails: K.imageCount(),
+        areaText: (area?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 300),
+      };
+    },
+
     locationId() {
       return document.querySelector('input[name="locationId"]')?.value || "";
     },

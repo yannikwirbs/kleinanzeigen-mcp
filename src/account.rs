@@ -304,6 +304,77 @@ async fn fill_attributes(page: &Page, ad: &AdDraft, warnings: &mut Vec<String>) 
     Ok(())
 }
 
+async fn upload_images(
+    page: &Page,
+    images: &[std::path::PathBuf],
+    warnings: &mut Vec<String>,
+) -> Result<()> {
+    browser::inject(page).await?;
+    if !wait_until(
+        page,
+        "window.__kamcp.uploaderReady()",
+        Duration::from_secs(15),
+    )
+    .await?
+    {
+        warnings.push("Bild-Upload war nach 15 s noch nicht bereit".into());
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let n = images.len();
+    let target = |k: usize| format!("window.__kamcp.imageCount() >= {k}");
+
+    browser::upload_files(page, "input[type=file]", images).await?;
+    if wait_until(page, &target(n), Duration::from_secs(20 + 3 * n as u64)).await? {
+        return Ok(());
+    }
+
+    // Fallback: pass each photo's bytes into the page and add it like a drop would.
+    tracing::info!("file input upload not picked up, using fallback");
+    for (i, img) in images.iter().enumerate() {
+        let before: u64 = eval(page, "window.__kamcp.imageCount()").await.unwrap_or(0);
+        if before as usize >= n {
+            break;
+        }
+        let bytes =
+            std::fs::read(img).with_context(|| format!("{} nicht lesbar", img.display()))?;
+        let name = img
+            .file_name()
+            .map(|f| f.to_string_lossy().into_owned())
+            .unwrap_or_else(|| format!("bild{i}.jpg"));
+        let mime = match img
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_lowercase())
+            .as_deref()
+        {
+            Some("png") => "image/png",
+            Some("gif") => "image/gif",
+            Some("heic") | Some("heif") => "image/heic",
+            _ => "image/jpeg",
+        };
+        let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
+        let _ = eval_value(
+            page,
+            &format!(
+                "window.__kamcp.addFileFromBase64({}, {}, {})",
+                q(&name),
+                q(mime),
+                q(&b64)
+            ),
+        )
+        .await?;
+        wait_until(page, &target(before as usize + 1), Duration::from_secs(30)).await?;
+    }
+    if !wait_until(page, &target(n), Duration::from_secs(10)).await? {
+        let info = kamcp(page, "uploadInfo()").await.unwrap_or(Value::Null);
+        warnings.push(format!(
+            "{n} Bilder übergeben, im Formular erkannt: {}. Diagnose: {info}",
+            info["thumbnails"]
+        ));
+    }
+    Ok(())
+}
+
 /// Fills the "Anzeige aufgeben" form. With `dry_run` the form stays open in Chrome for review.
 pub async fn publish(page: &Page, ad: &AdDraft, dry_run: bool) -> Result<FormReport> {
     ad.validate().map_err(|e| anyhow!(e))?;
@@ -313,7 +384,8 @@ pub async fn publish(page: &Page, ad: &AdDraft, dry_run: bool) -> Result<FormRep
     goto(page, POST_AD_URL).await?;
     if !wait_until(
         page,
-        "document.getElementById('ad-title')",
+        // The form is server-rendered first; wait until the page has activated it.
+        "(() => { const t = document.getElementById('ad-title'); return t && !t.closest('astro-island[ssr]'); })()",
         Duration::from_secs(20),
     )
     .await?
@@ -328,24 +400,6 @@ pub async fn publish(page: &Page, ad: &AdDraft, dry_run: bool) -> Result<FormRep
     if ad.wanted {
         kamcp(page, "clickRadio('ad-type-WANTED')").await?;
     }
-    if !ad.images.is_empty() {
-        browser::inject(page).await?;
-        browser::upload_files(page, "input[type=file]", &ad.images).await?;
-        let n = ad.images.len();
-        let done = wait_until(
-            page,
-            &format!("window.__kamcp && window.__kamcp.imageCount() >= {n}"),
-            Duration::from_secs(25 + 5 * n as u64),
-        )
-        .await?;
-        if !done {
-            let seen = kamcp(page, "imageCount()").await?;
-            warnings.push(format!(
-                "{n} Bilder übergeben, im Formular erkannt: {seen}. Bitte im Fenster prüfen."
-            ));
-        }
-    }
-
     set_text(page, "#ad-title", &ad.title).await?;
     choose_category(page, &ad.category, &mut warnings).await?;
 
@@ -442,6 +496,9 @@ pub async fn publish(page: &Page, ad: &AdDraft, dry_run: bool) -> Result<FormRep
                     .into(),
             );
         }
+    }
+    if !ad.images.is_empty() {
+        upload_images(page, &ad.images, &mut warnings).await?;
     }
     let unchecked = kamcp(page, "uncheckPaidFeatures()").await?;
     if unchecked.as_u64().unwrap_or(0) > 0 {
@@ -576,7 +633,7 @@ pub async fn update_price(
     .await?;
     if !wait_until(
         page,
-        "document.getElementById('ad-price-amount')",
+        "(() => { const t = document.getElementById('ad-price-amount'); return t && !t.closest('astro-island[ssr]'); })()",
         Duration::from_secs(20),
     )
     .await?
