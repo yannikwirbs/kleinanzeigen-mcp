@@ -103,6 +103,7 @@ PREIS: 22 € VB
 KATEGORIE: Haus & Garten > Küche & Esszimmer
 ZUSTAND: Gut
 VERSAND: ja | DIREKT KAUFEN: ja
+PLZ: 01309
 ```
 
 - `PREIS`: Betrag in Euro; `VB` → Verhandlungsbasis, `Zu verschenken` → kostenlos, sonst Festpreis.
@@ -111,6 +112,7 @@ VERSAND: ja | DIREKT KAUFEN: ja
   Kategorie-Dialog. Ist eine Ebene nicht eindeutig, wird „Weitere …“ gewählt oder eine Liste der möglichen
   Werte zurückgegeben.
 - `ZUSTAND`: `Neu`, `Sehr Gut`, `Gut`, `In Ordnung` (optional).
+- `PLZ`: optional – nur nötig, wenn im Konto keine Adresse hinterlegt ist oder der Artikel woanders steht.
 - Weitere Zeilen (z. B. eigene Notizen) werden ignoriert. Englische Schlüssel (`TITLE`, `DESCRIPTION`,
   `PRICE`, …) gehen auch.
 

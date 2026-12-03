@@ -49,6 +49,8 @@ fn key_of(line: &str) -> Option<(String, String)> {
         "SHIPPING",
         "DIREKT KAUFEN",
         "BUY NOW",
+        "PLZ",
+        "ZIP",
         "VERGLEICH (NICHT IN DIE ANZEIGE)",
         "VERGLEICH",
         "NOTES",
@@ -139,6 +141,7 @@ pub fn parse_ad_text(text: &str) -> Result<AdDraft> {
                     }
                 }
                 "DIREKT KAUFEN" | "BUY NOW" => ad.buy_now = Some(yes(&value)),
+                "PLZ" | "ZIP" => ad.zip_code = Some(value).filter(|v| !v.is_empty()),
                 _ => section = Some("ignore".into()),
             }
             continue;

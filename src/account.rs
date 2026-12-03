@@ -329,6 +329,7 @@ pub async fn publish(page: &Page, ad: &AdDraft, dry_run: bool) -> Result<FormRep
         kamcp(page, "clickRadio('ad-type-WANTED')").await?;
     }
     if !ad.images.is_empty() {
+        browser::inject(page).await?;
         browser::upload_files(page, "input[type=file]", &ad.images).await?;
         let n = ad.images.len();
         let done = wait_until(
@@ -385,6 +386,35 @@ pub async fn publish(page: &Page, ad: &AdDraft, dry_run: bool) -> Result<FormRep
             warnings.push("Versand-Auswahl gibt es in dieser Kategorie nicht".into());
         }
         tokio::time::sleep(Duration::from_millis(600)).await;
+    }
+
+    browser::inject(page).await?;
+    if let Some(zip) = &ad.zip_code {
+        let before: String = eval(page, "window.__kamcp.locationId()")
+            .await
+            .unwrap_or_default();
+        set_text(page, "#ad-zip-code", zip).await?;
+        let changed = wait_until(
+            page,
+            &format!(
+                "window.__kamcp.locationId() && window.__kamcp.locationId() !== {}",
+                q(&before)
+            ),
+            Duration::from_secs(8),
+        )
+        .await?;
+        if !changed && before.is_empty() {
+            warnings.push(format!("Zu PLZ {zip} wurde kein Ort gefunden"));
+        }
+    }
+    let zip_now: String = eval(page, "document.getElementById('ad-zip-code')?.value || ''")
+        .await
+        .unwrap_or_default();
+    if zip_now.trim().is_empty() {
+        warnings.push(
+            "Pflichtfeld \"PLZ\" ist leer. Mit zip_code (bzw. PLZ: in der Anzeige.txt) angeben."
+                .into(),
+        );
     }
 
     select_price_type(page, ad.price_type, &mut warnings).await?;

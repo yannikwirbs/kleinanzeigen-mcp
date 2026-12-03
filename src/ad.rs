@@ -59,6 +59,9 @@ pub struct AdDraft {
     /// Absolute paths of up to 20 photos (jpg, png, gif, heic) on this computer.
     #[serde(default)]
     pub images: Vec<PathBuf>,
+    /// Postcode of the item's location. Only needed if the account has no address or it should differ.
+    #[serde(default)]
+    pub zip_code: Option<String>,
     /// true for a "Gesuch" (wanted ad) instead of an offer.
     #[serde(default)]
     pub wanted: bool,
@@ -84,6 +87,11 @@ impl AdDraft {
         }
         if self.price.is_none() && self.price_type != PriceType::GiveAway {
             errs.push("Preis fehlt (oder price_type = give_away setzen)".to_string());
+        }
+        if let Some(z) = &self.zip_code
+            && (z.len() != 5 || !z.chars().all(|c| c.is_ascii_digit()))
+        {
+            errs.push(format!("PLZ \"{z}\" ist keine fünfstellige Postleitzahl"));
         }
         if self.images.len() > 20 {
             errs.push("Maximal 20 Bilder".to_string());

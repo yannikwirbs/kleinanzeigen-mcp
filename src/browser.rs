@@ -354,20 +354,24 @@ pub async fn set_text(page: &Page, css: &str, text: &str) -> Result<()> {
     Ok(())
 }
 
+/// Absolute path in a form the browser accepts. `std::fs::canonicalize` would return a verbatim
+/// path (`\\?\D:\...`) on Windows, which Chromium silently ignores in file inputs.
+fn browser_path(p: &Path) -> String {
+    let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let s = abs.to_string_lossy().into_owned();
+    match s.strip_prefix(r"\\?\UNC\") {
+        Some(rest) => format!(r"\\{rest}"),
+        None => s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(s),
+    }
+}
+
 pub async fn upload_files(page: &Page, css: &str, files: &[PathBuf]) -> Result<()> {
     let el = page
         .find_element(css)
         .await
         .with_context(|| format!("Upload-Feld {css} nicht gefunden"))?;
-    let files: Vec<String> = files
-        .iter()
-        .map(|f| {
-            std::fs::canonicalize(f)
-                .unwrap_or_else(|_| f.clone())
-                .to_string_lossy()
-                .into_owned()
-        })
-        .collect();
+    let files: Vec<String> = files.iter().map(|f| browser_path(f)).collect();
+    tracing::debug!("uploading {files:?}");
     let params = SetFileInputFilesParams::builder()
         .files(files)
         .backend_node_id(el.backend_node_id)
@@ -377,4 +381,28 @@ pub async fn upload_files(page: &Page, css: &str, files: &[PathBuf]) -> Result<(
         .await
         .context("Bilder konnten nicht übergeben werden")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verbatim_prefix_is_removed() {
+        // The prefix handling itself is platform independent string work.
+        let strip = |s: &str| match s.strip_prefix(r"\\?\UNC\") {
+            Some(rest) => format!(r"\\{rest}"),
+            None => s
+                .strip_prefix(r"\\?\")
+                .map(str::to_string)
+                .unwrap_or(s.to_string()),
+        };
+        assert_eq!(strip(r"\\?\D:\Desktop\a.jpg"), r"D:\Desktop\a.jpg");
+        assert_eq!(
+            strip(r"\\?\UNC\server\share\a.jpg"),
+            r"\\server\share\a.jpg"
+        );
+        assert_eq!(strip("/home/a.jpg"), "/home/a.jpg");
+        assert!(browser_path(Path::new("a.jpg")).ends_with("a.jpg"));
+    }
 }

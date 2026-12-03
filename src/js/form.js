@@ -217,12 +217,19 @@
     },
 
     imageCount() {
+      // Uploaded photos are shown as thumbnails with this alt text.
+      const thumbs = document.querySelectorAll('img[alt="Bild zur Anzeige"]').length;
+      if (thumbs) return thumbs;
       const input = document.querySelector('input[type="file"]');
       let root = input;
-      for (let i = 0; i < 6 && root; i++) root = root.parentElement;
+      for (let i = 0; i < 6 && root?.parentElement; i++) root = root.parentElement;
       return [...(root || document).querySelectorAll("img")].filter(
         (i) => /^blob:|img\.kleinanzeigen\.de|prod-ads/.test(i.currentSrc || i.src),
       ).length;
+    },
+
+    locationId() {
+      return document.querySelector('input[name="locationId"]')?.value || "";
     },
 
     errors() {
@@ -255,7 +262,7 @@
         shippingOptions: [...document.querySelectorAll('input[name^="shippingOptions"]')].map((i) => i.value),
         buyNow: checked("buyNow"),
         zipCode: document.getElementById("ad-zip-code")?.value || "",
-        city: document.getElementById("ad-city")?.value || "",
+        city: document.getElementById("ad-city")?.value || firstLine(document.getElementById("ad-city")) || "",
         contactName: document.getElementById("ad-name")?.value || "",
         images: K.imageCount(),
         paidFeaturesSelected: [...document.querySelectorAll('input[type="checkbox"][name="articles"]:checked')].length,
