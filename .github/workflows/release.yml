@@ -1,8 +1,10 @@
 name: Release
 
+# Runs when a release is published on GitHub (Releases → "Draft a new release" → tag e.g. v0.1.0 → Publish)
+# and attaches the binaries to that release.
 on:
-  push:
-    tags: ["v*"]
+  release:
+    types: [published]
 
 permissions:
   contents: write
@@ -50,4 +52,3 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           files: kleinanzeigen-mcp-*.${{ matrix.archive }}
-          generate_release_notes: true
