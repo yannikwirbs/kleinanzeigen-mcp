@@ -90,9 +90,9 @@ pub struct GetAdArgs {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct LoginArgs {
-    /// How long to wait for the user to finish signing in (default 300 s).
+    /// How long to wait for the user to finish signing in before returning (default 20 s, max 50 s).
     #[serde(default)]
-    pub timeout_seconds: Option<u64>,
+    pub wait_seconds: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -175,7 +175,14 @@ impl KleinanzeigenServer {
             Fetched::Ok { body, final_url } => Ok((body, final_url)),
             Fetched::Blocked(status) => {
                 tracing::info!("HTTP {status} for {url}, retrying through Chrome");
-                let _guard = self.browser_lock.lock().await;
+                let _guard =
+                    tokio::time::timeout(Duration::from_secs(20), self.browser_lock.lock())
+                        .await
+                        .map_err(|_| {
+                            anyhow!(
+                                "Kleinanzeigen blockt die Anfrage und der Browser ist gerade belegt"
+                            )
+                        })?;
                 let page = self.browser.page().await?;
                 browser::ensure_on_site(&page).await?;
                 let r = browser::eval_value(
@@ -231,17 +238,35 @@ impl KleinanzeigenServer {
         };
         let url = build_search_url(&q);
         let (html, final_url) = self.fetch_public(&url).await?;
-        Ok((parse_search_page(&html, &final_url), location_name))
+        let mut page = parse_search_page(&html, &final_url);
+        let removed = search::drop_results_outside_search(&mut page, q.page);
+        if removed > 0 {
+            tracing::debug!("dropped {removed} listings outside the search area");
+        }
+        Ok((page, location_name))
     }
 
-    async fn with_page<T, F, Fut>(&self, f: F) -> Result<T>
+    /// Runs `f` with the browser tab. Fails instead of hanging if the browser is busy, doesn't
+    /// start, or the action takes longer than `limit`.
+    async fn with_page<T, F, Fut>(&self, limit: Duration, f: F) -> Result<T>
     where
         F: FnOnce(chromiumoxide::page::Page) -> Fut,
         Fut: std::future::Future<Output = Result<T>>,
     {
-        let _guard = self.browser_lock.lock().await;
-        let page = self.browser.page().await?;
-        f(page).await
+        let _guard = tokio::time::timeout(Duration::from_secs(20), self.browser_lock.lock())
+            .await
+            .map_err(|_| anyhow!("Der Browser ist gerade mit einer anderen Aktion beschäftigt. Bitte gleich nochmal versuchen."))?;
+        let work = async {
+            let page = self.browser.page().await?;
+            f(page).await
+        };
+        tokio::time::timeout(limit, work).await.map_err(|_| {
+            anyhow!(
+                "Zeitüberschreitung nach {} Sekunden. Bitte ins Browser-Fenster schauen (Dialog, Captcha, Ladefehler?) \
+                 und den Status mit account_status prüfen.",
+                limit.as_secs()
+            )
+        })?
     }
 
     #[tool(
@@ -352,27 +377,40 @@ impl KleinanzeigenServer {
 
     #[tool(
         name = "login",
-        description = "Opens a Chrome window on the Kleinanzeigen login page and waits until the user has signed in \
-                       there by hand. The session is stored in a separate Chrome profile and reused later. Call this \
-                       before any account tool."
+        description = "Opens a browser window (Chrome / Edge / Brave) on the Kleinanzeigen login page. The user signs \
+                       in there by hand – never ask for or type their password. Waits up to wait_seconds (default 20) \
+                       and returns the status; if not signed in yet, ask the user to finish in the window and then \
+                       call account_status. The session is kept in a separate browser profile."
     )]
     async fn login(&self, Parameters(a): Parameters<LoginArgs>) -> Result<String, String> {
-        let timeout = Duration::from_secs(a.timeout_seconds.unwrap_or(300).clamp(10, 1800));
+        let wait = Duration::from_secs(a.wait_seconds.unwrap_or(20).min(50));
         let s = self
-            .with_page(|page| async move { account::login(&page, timeout).await })
+            .with_page(wait + Duration::from_secs(90), |page| async move {
+                account::login(&page, wait).await
+            })
             .await
             .map_err(err)?;
-        to_json(&s)
+        let message = if s.logged_in {
+            "Angemeldet."
+        } else {
+            "Login-Seite ist im Browser-Fenster geöffnet. Bitte dort anmelden und danach account_status aufrufen."
+        };
+        to_json(
+            &json!({"logged_in": s.logged_in, "name": s.name, "user_id": s.user_id, "message": message}),
+        )
     }
 
     #[tool(
         name = "account_status",
-        description = "Shows whether the Chrome session is signed in to Kleinanzeigen."
+        description = "Shows whether the browser session is signed in to Kleinanzeigen, and which browser is used."
     )]
     async fn account_status(&self) -> Result<String, String> {
         let profile = self.browser.profile_dir().to_path_buf();
+        let exe = self.browser.executable();
         let v = self
-            .with_page(|page| async move { account::status_json(&page, &profile).await })
+            .with_page(Duration::from_secs(90), |page| async move {
+                account::status_json(&page, &profile, exe).await
+            })
             .await
             .map_err(err)?;
         to_json(&v)
@@ -384,7 +422,9 @@ impl KleinanzeigenServer {
     )]
     async fn list_my_ads(&self) -> Result<String, String> {
         let ads = self
-            .with_page(|page| async move { account::list_my_ads(&page).await })
+            .with_page(Duration::from_secs(120), |page| async move {
+                account::list_my_ads(&page).await
+            })
             .await
             .map_err(err)?;
         to_json(&json!({"count": ads.len(), "ads": ads}))
@@ -401,7 +441,9 @@ impl KleinanzeigenServer {
         let ad = a.ad;
         let dry = a.dry_run;
         let r = self
-            .with_page(|page| async move { account::publish(&page, &ad, dry).await })
+            .with_page(Duration::from_secs(420), |page| async move {
+                account::publish(&page, &ad, dry).await
+            })
             .await
             .map_err(err)?;
         to_json(&r)
@@ -442,7 +484,9 @@ impl KleinanzeigenServer {
         }
         let dry = a.dry_run;
         let r = self
-            .with_page(|page| async move { account::publish(&page, &ad, dry).await })
+            .with_page(Duration::from_secs(420), |page| async move {
+                account::publish(&page, &ad, dry).await
+            })
             .await
             .map_err(err)?;
         to_json(&r)
@@ -460,7 +504,7 @@ impl KleinanzeigenServer {
             return Err("price oder price_type angeben".into());
         }
         let r = self
-            .with_page(|page| async move {
+            .with_page(Duration::from_secs(300), |page| async move {
                 account::update_price(&page, a.ad_id, a.price, a.price_type, a.dry_run).await
             })
             .await
@@ -478,14 +522,16 @@ impl KleinanzeigenServer {
                 "Nicht gelöscht: confirm muss true sein (vorher beim Nutzer nachfragen).".into(),
             );
         }
-        self.with_page(|page| async move { account::delete_ad(&page, a.ad_id).await })
-            .await
-            .map_err(err)
+        self.with_page(Duration::from_secs(90), |page| async move {
+            account::delete_ad(&page, a.ad_id).await
+        })
+        .await
+        .map_err(err)
     }
 
     #[tool(
         name = "close_browser",
-        description = "Closes the Chrome window used by this server. The login is kept for next time."
+        description = "Closes the browser window used by this server. The login is kept for next time."
     )]
     async fn close_browser(&self) -> Result<String, String> {
         let _guard = self.browser_lock.lock().await;

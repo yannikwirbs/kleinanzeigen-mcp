@@ -279,6 +279,20 @@ fn percentile(sorted: &[f64], p: f64) -> Option<f64> {
     Some((v * 100.0).round() / 100.0)
 }
 
+/// Kleinanzeigen fills short result pages with listings from outside the search area (other
+/// cities, other categories). Those come after the real hits, so cut the page at the total.
+/// Returns how many items were removed.
+pub fn drop_results_outside_search(page: &mut SearchPage, page_number: u32) -> usize {
+    let Some(total) = page.total_results else {
+        return 0;
+    };
+    let offset = (page_number.saturating_sub(1) as u64) * 25;
+    let keep = total.saturating_sub(offset) as usize;
+    let removed = page.items.len().saturating_sub(keep);
+    page.items.truncate(keep);
+    removed
+}
+
 pub fn price_stats(items: &[SearchResultItem]) -> PriceStats {
     let mut amounts: Vec<f64> = items
         .iter()
@@ -408,6 +422,20 @@ mod tests {
         let c = &page.items[2];
         assert!(c.price.as_ref().unwrap().give_away);
         assert_eq!(c.tags, vec!["Nur Abholung"]);
+    }
+
+    #[test]
+    fn drops_padding_results() {
+        let mut page = parse_search_page(FIXTURE, "u");
+        page.total_results = Some(1);
+        assert_eq!(drop_results_outside_search(&mut page, 1), 2);
+        assert_eq!(page.items.len(), 1);
+        let mut page = parse_search_page(FIXTURE, "u");
+        page.total_results = Some(27);
+        assert_eq!(drop_results_outside_search(&mut page, 2), 1);
+        let mut page = parse_search_page(FIXTURE, "u");
+        page.total_results = None;
+        assert_eq!(drop_results_outside_search(&mut page, 1), 0);
     }
 
     #[test]

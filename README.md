@@ -17,17 +17,17 @@ Fotos und Anzeigentext.
 | `get_ad` | nein | Details einer Anzeige: Beschreibung, Preis, Versand, Merkmale, Verkäufer |
 | `price_check` | nein | Marktpreis schätzen: Min / Quartile / Median / Max der Angebotspreise + günstigste Treffer |
 | `read_ad_folder` | nein | Zeigt, was aus einem Anzeigen-Ordner eingestellt würde |
-| `login` | – | Öffnet ein Chrome-Fenster, du meldest dich dort selbst an |
+| `login` | – | Öffnet ein Browser-Fenster (Chrome/Edge/Brave), du meldest dich dort selbst an |
 | `account_status` | – | Prüft, ob die Sitzung angemeldet ist |
 | `list_my_ads` | ja | Eigene Anzeigen mit Preis, Status, Aufrufen, Merkern, Nachrichten |
 | `publish_ad` | ja | Neue Anzeige einstellen (Titel, Fotos, Kategorie, Merkmale, Zustand, Versand, Preis, „Direkt kaufen“) |
 | `publish_ad_from_folder` | ja | Dasselbe aus einem Ordner mit `Anzeige.txt` + Fotos |
 | `update_ad_price` | ja | Preis / Preistyp (Festpreis, VB, Zu verschenken) einer eigenen Anzeige ändern |
 | `delete_ad` | ja | Eigene Anzeige löschen (nur mit `confirm: true`) |
-| `close_browser` | – | Chrome-Fenster schließen (Login bleibt gespeichert) |
+| `close_browser` | – | Browser-Fenster schließen (Login bleibt gespeichert) |
 
 **Sicherheitsnetz:** `publish_ad*` arbeitet standardmäßig mit `dry_run: true` – das Formular wird im
-Chrome-Fenster ausgefüllt, aber **nicht** abgeschickt, damit du es prüfen kannst. Kostenpflichtige Extras
+Browser-Fenster ausgefüllt, aber **nicht** abgeschickt, damit du es prüfen kannst. Kostenpflichtige Extras
 (Highlight, Top-Anzeige, …) werden immer abgewählt. Löschen braucht eine ausdrückliche Bestätigung.
 
 ## Installation
@@ -43,8 +43,9 @@ entpacken, Pfad merken.
 cargo install --git https://github.com/yannikwirbs/kleinanzeigen-mcp
 ```
 
-Voraussetzungen: aktuelles stabiles Rust und für die Konto-Funktionen ein installiertes **Google Chrome** (oder Chromium /
-Microsoft Edge). Chrome wird automatisch gefunden, sonst Pfad in `KLEINANZEIGEN_CHROME` setzen.
+Voraussetzungen: aktuelles stabiles Rust. Für die Konto-Funktionen wird ein Chromium-Browser gebraucht:
+Google Chrome, **Microsoft Edge** (ist auf jedem Windows dabei), Brave oder Chromium. Er wird automatisch gefunden,
+sonst den Pfad in `KLEINANZEIGEN_CHROME` setzen.
 
 ## Einbinden
 
@@ -74,9 +75,10 @@ Jeder MCP-Client mit stdio-Transport: Befehl `kleinanzeigen-mcp`, keine Argument
 
 ## Erste Schritte
 
-1. „Melde dich bei Kleinanzeigen an“ → das Tool `login` öffnet ein eigenes Chrome-Fenster mit der
-   Login-Seite. Du meldest dich dort **selbst** an (der Server sieht dein Passwort nie). Die Sitzung wird in
-   einem separaten Chrome-Profil gespeichert und beim nächsten Mal wiederverwendet.
+1. „Melde dich bei Kleinanzeigen an“ → das Tool `login` öffnet ein eigenes Browser-Fenster mit der
+   Login-Seite. Du meldest dich dort **selbst** an (der Server sieht dein Passwort nie) und sagst Bescheid;
+   `account_status` bestätigt den Login. Die Sitzung liegt in einem separaten Browser-Profil und wird beim
+   nächsten Mal wiederverwendet. Der erste Start kann etwas dauern, weil das Profil angelegt wird.
 2. „Was kostet ein gebrauchter Manfrotto Compact Light gerade?“ → `price_check`
 3. „Stell die Anzeige aus `D:\Verkaufen\13 MAC Santoku` ein“ → `publish_ad_from_folder` füllt das Formular,
    du schaust drüber, dann mit `dry_run: false` abschicken.
@@ -119,19 +121,20 @@ Kategoriespezifische Pflichtfelder (z. B. Größe bei Kleidung) gibt man über `
 
 | Variable | Bedeutung |
 |---|---|
-| `KLEINANZEIGEN_CHROME` | Pfad zu chrome / chromium / msedge, falls nicht automatisch gefunden |
-| `KLEINANZEIGEN_PROFILE_DIR` | Ordner für das Chrome-Profil mit der Login-Sitzung (Standard: lokaler App-Daten-Ordner `kleinanzeigen-mcp/chrome-profile`) |
-| `KLEINANZEIGEN_HEADLESS=1` | Chrome ohne Fenster starten (nur sinnvoll, wenn der Login schon besteht) |
+| `KLEINANZEIGEN_CHROME` | Pfad zu chrome / msedge / brave / chromium, falls nicht automatisch gefunden |
+| `KLEINANZEIGEN_PROFILE_DIR` | Ordner für das Browser-Profil mit der Login-Sitzung (Standard: lokaler App-Daten-Ordner `kleinanzeigen-mcp/chrome-profile`) |
+| `KLEINANZEIGEN_HEADLESS=1` | Browser ohne Fenster starten (nur sinnvoll, wenn der Login schon besteht) |
 | `RUST_LOG=debug` | Ausführlichere Logs (stderr) |
 
 ## Wie es funktioniert
 
 - **Öffentliche Daten** (Suche, Anzeigen, Orte) werden per HTTP geladen und aus dem HTML gelesen. Blockt
-  Kleinanzeigen einfache Anfragen, lädt der Server die Seite stattdessen über Chrome.
-- **Konto-Funktionen** steuern ein eigenes Chrome über das DevTools-Protokoll
+  Kleinanzeigen einfache Anfragen, lädt der Server die Seite stattdessen über den Browser.
+- **Konto-Funktionen** steuern einen eigenen Chromium-Browser über das DevTools-Protokoll
   ([chromiumoxide](https://github.com/mattsse/chromiumoxide)). Der Server tippt in dieselben Formularfelder,
   die du auch benutzt, und ruft für „Meine Anzeigen“ und Löschen dieselben Endpunkte auf wie die Website.
   Captchas oder Zusatzschritte erledigst du im Fenster selbst; der Server wartet bis zu drei Minuten.
+  Jede Aktion hat ein Zeitlimit, damit nichts endlos hängt.
 - MCP über stdio mit dem offiziellen Rust-SDK [`rmcp`](https://github.com/modelcontextprotocol/rust-sdk).
 
 Kleinanzeigen ändert seine Seiten regelmäßig. Wenn etwas nicht mehr klappt: Issue aufmachen, am besten mit

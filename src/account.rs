@@ -47,18 +47,19 @@ pub async fn status(page: &Page) -> Result<AccountStatus> {
     })
 }
 
-/// Opens the login page in the visible Chrome window and waits for the user to sign in.
-pub async fn login(page: &Page, timeout: Duration) -> Result<AccountStatus> {
+/// Opens the login page in the visible browser window and waits up to `wait` for the user to
+/// sign in. Returns the current status either way; the window stays open.
+pub async fn login(page: &Page, wait: Duration) -> Result<AccountStatus> {
     let s = status(page).await?;
     if s.logged_in {
         return Ok(s);
     }
     goto(page, LOGIN_URL).await?;
     let _ = page.bring_to_front().await;
-    let end = tokio::time::Instant::now() + timeout;
-    loop {
+    let end = tokio::time::Instant::now() + wait;
+    while tokio::time::Instant::now() < end {
         tokio::time::sleep(Duration::from_secs(3)).await;
-        // Only check via fetch once the user has left the login/SSO pages, so we don't disturb typing.
+        // Only check once the user has left the login/SSO pages, so typing isn't disturbed.
         let url = current_url(page).await;
         if url.starts_with(BASE_URL) && !url.contains("einloggen") {
             let s = status(page).await?;
@@ -66,19 +67,18 @@ pub async fn login(page: &Page, timeout: Duration) -> Result<AccountStatus> {
                 return Ok(s);
             }
         }
-        if tokio::time::Instant::now() >= end {
-            bail!(
-                "Nicht angemeldet. Bitte im geöffneten Chrome-Fenster bei Kleinanzeigen anmelden \
-                 und das Tool danach erneut aufrufen."
-            );
-        }
     }
+    Ok(AccountStatus {
+        logged_in: false,
+        name: None,
+        user_id: None,
+    })
 }
 
 async fn require_login(page: &Page) -> Result<()> {
     if !status(page).await?.logged_in {
         bail!(
-            "Nicht bei Kleinanzeigen angemeldet. Zuerst das Tool `login` aufrufen und im Chrome-Fenster anmelden."
+            "Nicht bei Kleinanzeigen angemeldet. Zuerst das Tool `login` aufrufen und im Browser-Fenster anmelden."
         );
     }
     Ok(())
@@ -430,7 +430,7 @@ pub async fn publish(page: &Page, ad: &AdDraft, dry_run: bool) -> Result<FormRep
             form,
             warnings,
             next_step: Some(
-                "Formular ist im Chrome-Fenster ausgefüllt, aber NICHT abgeschickt. Prüfen und dann \
+                "Formular ist im Browser-Fenster ausgefüllt, aber NICHT abgeschickt. Prüfen und dann \
                  publish_ad mit dry_run=false aufrufen (oder im Fenster selbst auf \"Anzeige aufgeben\" klicken)."
                     .into(),
             ),
@@ -521,7 +521,7 @@ async fn submit_and_wait(
                 form,
                 warnings,
                 next_step: Some(format!(
-                    "Keine Bestätigung nach 3 Minuten. Aktuelle Seite: {url}. Evtl. ist im Chrome-Fenster ein \
+                    "Keine Bestätigung nach 3 Minuten. Aktuelle Seite: {url}. Evtl. ist im Browser-Fenster ein \
                      Zwischenschritt (z. B. Captcha) offen – dort abschließen und mit list_my_ads prüfen."
                 )),
                 ..Default::default()
@@ -571,7 +571,7 @@ pub async fn update_price(
             dry_run: true,
             form,
             warnings,
-            next_step: Some("Änderung im Chrome-Fenster eingetragen, aber nicht gespeichert. Mit dry_run=false speichern.".into()),
+            next_step: Some("Änderung im Browser-Fenster eingetragen, aber nicht gespeichert. Mit dry_run=false speichern.".into()),
             ..Default::default()
         });
     }
@@ -585,7 +585,11 @@ pub async fn update_price(
 }
 
 /// Collects a short JSON overview for the status tool.
-pub async fn status_json(page: &Page, profile: &std::path::Path) -> Result<Value> {
+pub async fn status_json(
+    page: &Page,
+    profile: &std::path::Path,
+    browser: Option<std::path::PathBuf>,
+) -> Result<Value> {
     let s = status(page)
         .await
         .context("Status konnte nicht ermittelt werden")?;
@@ -593,6 +597,7 @@ pub async fn status_json(page: &Page, profile: &std::path::Path) -> Result<Value
         "logged_in": s.logged_in,
         "name": s.name,
         "user_id": s.user_id,
-        "chrome_profile": profile.display().to_string(),
+        "browser": browser.map(|b| b.display().to_string()),
+        "browser_profile": profile.display().to_string(),
     }))
 }

@@ -45,6 +45,76 @@ impl BrowserSettings {
     }
 }
 
+/// Chromium-based browsers that can be remote-controlled, in order of preference.
+fn browser_candidates() -> Vec<PathBuf> {
+    let mut c: Vec<PathBuf> = Vec::new();
+    #[cfg(windows)]
+    {
+        let roots: Vec<PathBuf> = ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
+            .iter()
+            .filter_map(|v| std::env::var_os(v).map(PathBuf::from))
+            .collect();
+        for rel in [
+            r"Google\Chrome\Application\chrome.exe",
+            r"Microsoft\Edge\Application\msedge.exe",
+            r"BraveSoftware\Brave-Browser\Application\brave.exe",
+            r"Chromium\Application\chrome.exe",
+            r"Vivaldi\Application\vivaldi.exe",
+        ] {
+            for root in &roots {
+                c.push(root.join(rel));
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        for app in [
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        ] {
+            c.push(PathBuf::from(app));
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        for name in [
+            "google-chrome",
+            "google-chrome-stable",
+            "chromium",
+            "chromium-browser",
+            "microsoft-edge",
+            "brave-browser",
+        ] {
+            for dir in std::env::split_paths(&path) {
+                c.push(dir.join(name));
+            }
+        }
+    }
+    c
+}
+
+/// The browser to use: KLEINANZEIGEN_CHROME if set, otherwise the first installed candidate.
+pub fn find_browser(configured: Option<&Path>) -> Result<PathBuf> {
+    if let Some(p) = configured {
+        if p.is_file() {
+            return Ok(p.to_path_buf());
+        }
+        bail!(
+            "KLEINANZEIGEN_CHROME zeigt auf {}, dort gibt es keine Datei.",
+            p.display()
+        );
+    }
+    browser_candidates().into_iter().find(|p| p.is_file()).ok_or_else(|| {
+        anyhow!(
+            "Kein passender Browser gefunden. Benötigt wird Google Chrome, Microsoft Edge, Brave oder Chromium. \
+             Wenn einer installiert ist, den Pfad zur .exe in der Umgebungsvariable KLEINANZEIGEN_CHROME angeben."
+        )
+    })
+}
+
 struct Session {
     browser: Browser,
     page: Page,
@@ -53,6 +123,7 @@ struct Session {
 
 pub struct BrowserManager {
     settings: BrowserSettings,
+    executable: std::sync::Mutex<Option<PathBuf>>,
     session: Mutex<Option<Session>>,
 }
 
@@ -60,6 +131,7 @@ impl BrowserManager {
     pub fn new(settings: BrowserSettings) -> Self {
         Self {
             settings,
+            executable: std::sync::Mutex::new(None),
             session: Mutex::new(None),
         }
     }
@@ -93,16 +165,23 @@ impl BrowserManager {
         if !self.settings.headless {
             builder = builder.with_head();
         }
-        if let Some(p) = &self.settings.chrome_path {
-            builder = builder.chrome_executable(p);
-        }
+        let exe = find_browser(self.settings.chrome_path.as_deref())?;
+        tracing::info!("starting browser {}", exe.display());
+        *self.executable.lock().unwrap() = Some(exe.clone());
+        builder = builder.chrome_executable(&exe);
         let config = builder
             .build()
             .map_err(|e| anyhow!("Chrome-Konfiguration: {e}"))?;
-        let (browser, mut handler) = Browser::launch(config).await.context(
-            "Chrome konnte nicht gestartet werden. Ist Google Chrome oder Chromium installiert? \
-             Sonst den Pfad in KLEINANZEIGEN_CHROME angeben.",
-        )?;
+        let (browser, mut handler) = tokio::time::timeout(Duration::from_secs(60), Browser::launch(config))
+            .await
+            .map_err(|_| {
+                anyhow!(
+                    "Browser {} hat sich nach 60 Sekunden nicht gemeldet. Läuft er schon mit demselben Profil, \
+                     oder hängt ein Dialog? Fenster schließen und erneut versuchen.",
+                    exe.display()
+                )
+            })?
+            .with_context(|| format!("Browser {} konnte nicht gestartet werden", exe.display()))?;
         let handler = tokio::spawn(async move {
             while let Some(ev) = handler.next().await {
                 if ev.is_err() {
@@ -153,6 +232,15 @@ impl BrowserManager {
         } else {
             false
         }
+    }
+
+    /// The browser executable that is (or would be) used.
+    pub fn executable(&self) -> Option<PathBuf> {
+        self.executable
+            .lock()
+            .unwrap()
+            .clone()
+            .or_else(|| find_browser(self.settings.chrome_path.as_deref()).ok())
     }
 
     pub fn profile_dir(&self) -> &Path {

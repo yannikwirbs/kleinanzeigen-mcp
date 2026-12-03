@@ -92,42 +92,62 @@ pub fn listing_url(id_or_url: &str) -> String {
     }
 }
 
+fn id_from_url(url: &str) -> Option<String> {
+    let path = url.split('?').next().unwrap_or(url).trim_end_matches('/');
+    let last = path.rsplit('/').next()?;
+    let id = last.split('-').next()?;
+    (id.len() >= 6 && id.chars().all(|c| c.is_ascii_digit())).then(|| id.to_string())
+}
+
+/// One "Art: Weiteres Küche & Esszimmer" row. New layout: two spans; legacy layout: a bare text
+/// node as label followed by a span with the value.
+fn parse_detail(li: ElementRef) -> Option<Detail> {
+    let spans: Vec<String> = li
+        .select(&sel("span"))
+        .map(|s| text_of(&s))
+        .filter(|t| !t.is_empty())
+        .collect();
+    let own = li
+        .children()
+        .filter_map(|c| c.value().as_text().map(|t| t.to_string()))
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let (label, value) = match (own.is_empty(), spans.as_slice()) {
+        (false, [value, ..]) => (own, value.clone()),
+        (true, [label, value, ..]) => (label.clone(), value.clone()),
+        (true, [only]) => (only.clone(), String::new()),
+        (false, []) => (own, String::new()),
+        _ => return None,
+    };
+    Some(Detail { label, value })
+}
+
 pub fn parse_listing(html: &str, url: &str) -> Listing {
     let doc = Html::parse_document(html);
     let title = first_text(&doc, "#viewad-title").unwrap_or_default();
     let price = first_text(&doc, "#viewad-price").map(|t| parse_price(&t));
-    let shipping = first_text(&doc, "#viewad-price + span").filter(|t| t.contains("Versand"));
+    let shipping = doc
+        .select(&sel("#viewad-price ~ span"))
+        .map(|e| text_of(&e))
+        .find(|t| t.contains("Versand"));
     let location = first_text(&doc, "#viewad-locality");
     let date = first_text(
         &doc,
         r#"#viewad-main-info svg[data-title="calendarOutline"] + span"#,
-    );
+    )
+    .or_else(|| first_text(&doc, "#viewad-extra-info > div:first-child span"));
     let views = first_text(&doc, "#viewad-cntr-num").and_then(|t| t.replace('.', "").parse().ok());
     let id = doc
-        .select(&sel("#viewad-ad-id-box span"))
+        .select(&sel("#viewad-ad-id-box span, #viewad-ad-id-box li"))
         .map(|s| text_of(&s))
-        .find(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_digit()));
+        .find(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_digit()))
+        .or_else(|| id_from_url(url));
 
     let details = doc
         .select(&sel("#viewad-details li"))
-        .filter_map(|li| {
-            let spans: Vec<String> = li
-                .select(&sel("span"))
-                .map(|s| text_of(&s))
-                .filter(|t| !t.is_empty())
-                .collect();
-            match spans.as_slice() {
-                [label, value, ..] => Some(Detail {
-                    label: label.clone(),
-                    value: value.clone(),
-                }),
-                [only] => Some(Detail {
-                    label: only.clone(),
-                    value: String::new(),
-                }),
-                _ => None,
-            }
-        })
+        .filter_map(parse_detail)
         .collect();
 
     let description = doc
@@ -136,19 +156,20 @@ pub fn parse_listing(html: &str, url: &str) -> Listing {
         .map(|d| multiline_text(&d))
         .unwrap_or_default();
 
-    let mut images: Vec<String> = doc
+    let mut images: Vec<String> = Vec::new();
+    for src in doc
         .select(&sel(
             "#viewad-image, #vip-gallery-carrousel img, [data-imgsrc]",
         ))
-        .filter_map(|i| {
-            i.value()
-                .attr("data-imgsrc")
-                .or(i.value().attr("src"))
-                .map(str::to_string)
-        })
+        .filter_map(|i| i.value().attr("data-imgsrc").or(i.value().attr("src")))
         .filter(|s| s.contains("img.kleinanzeigen.de"))
-        .collect();
-    images.dedup();
+    {
+        // The same photo appears in several sizes ("?rule=$_59.AUTO", "$_57", …); keep one large version.
+        let large = format!("{}?rule=$_59.AUTO", src.split('?').next().unwrap_or(src));
+        if !images.contains(&large) {
+            images.push(large);
+        }
+    }
 
     let seller = doc.select(&sel("#viewad-contact")).next().and_then(|box_| {
         let link = box_
@@ -238,6 +259,49 @@ mod tests {
         assert_eq!(s.active_since.as_deref(), Some("22.09.2019"));
         assert_eq!(s.ads_online.as_deref(), Some("33 Anzeigen online"));
         assert_eq!(s.badges, vec!["TOP Zufriedenheit"]);
+    }
+
+    #[test]
+    fn parses_legacy_layout() {
+        let html = include_str!("../tests/fixtures/listing_legacy.html");
+        let l = parse_listing(html, "https://www.kleinanzeigen.de/s-anzeige/3352969656");
+        assert_eq!(l.id.as_deref(), Some("3352969656"));
+        assert_eq!(
+            l.title,
+            "Peugeot Mühle Salzmühle Pfeffermühle wie neu Duo Tahiti Spring"
+        );
+        assert_eq!(l.price.as_ref().unwrap().amount, Some(45.0));
+        assert_eq!(l.shipping.as_deref(), Some("+ Versand ab 6,00 €"));
+        assert_eq!(l.date.as_deref(), Some("15.03.2026"));
+        assert_eq!(l.location.as_deref(), Some("01277 Dresden - Blasewitz"));
+        assert_eq!(l.details.len(), 3);
+        assert_eq!(l.details[1].label, "Farbe");
+        assert_eq!(l.details[1].value, "Grün");
+        assert_eq!(l.details[2].label, "Zustand");
+        assert_eq!(l.details[2].value, "Sehr Gut");
+        assert_eq!(
+            l.images.len(),
+            2,
+            "sizes of the same photo are merged: {:?}",
+            l.images
+        );
+        assert_eq!(
+            l.description,
+            "Zwei Peugeot Mühlen.\nDie Mühlen sind 15 cm hoch."
+        );
+    }
+
+    #[test]
+    fn ids_from_urls() {
+        assert_eq!(
+            id_from_url("https://www.kleinanzeigen.de/s-anzeige/x/3589341275-86-9224?cid=1")
+                .as_deref(),
+            Some("3589341275")
+        );
+        assert_eq!(
+            id_from_url("https://www.kleinanzeigen.de/s-anzeige/3352969656").as_deref(),
+            Some("3352969656")
+        );
     }
 
     #[test]

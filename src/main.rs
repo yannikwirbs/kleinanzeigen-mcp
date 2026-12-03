@@ -21,9 +21,9 @@ USAGE:
     kleinanzeigen-mcp --version  show the version
 
 ENVIRONMENT:
-    KLEINANZEIGEN_CHROME        path to chrome / chromium / msedge (auto-detected if unset)
-    KLEINANZEIGEN_PROFILE_DIR   Chrome profile used for the login session
-    KLEINANZEIGEN_HEADLESS=1    run Chrome without a window (login must already exist)
+    KLEINANZEIGEN_CHROME        path to chrome / msedge / brave / chromium (auto-detected if unset)
+    KLEINANZEIGEN_PROFILE_DIR   browser profile used for the login session
+    KLEINANZEIGEN_HEADLESS=1    run the browser without a window (login must already exist)
     RUST_LOG=debug              more logging on stderr
 ";
 
