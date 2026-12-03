@@ -1,0 +1,598 @@
+//! Everything that needs the signed-in Kleinanzeigen session (runs inside the managed Chrome).
+
+use crate::ad::{AdDraft, PriceType, condition_value};
+use crate::browser::{self, current_url, eval, eval_value, goto, kamcp, set_text, wait_until};
+use crate::search::BASE_URL;
+use anyhow::{Context, Result, anyhow, bail};
+use chromiumoxide::page::Page;
+use schemars::JsonSchema;
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::time::Duration;
+
+const POST_AD_URL: &str = "https://www.kleinanzeigen.de/p-anzeige-aufgeben-schritt2.html";
+const LOGIN_URL: &str = "https://www.kleinanzeigen.de/m-einloggen.html";
+const MY_ADS_URL: &str = "https://www.kleinanzeigen.de/m-meine-anzeigen.html";
+
+fn q(s: &str) -> String {
+    serde_json::to_string(s).unwrap()
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct AccountStatus {
+    pub logged_in: bool,
+    pub name: Option<String>,
+    pub user_id: Option<Value>,
+}
+
+/// Checks the session by calling the "my ads" JSON endpoint from inside the page.
+pub async fn status(page: &Page) -> Result<AccountStatus> {
+    browser::ensure_on_site(page).await?;
+    let r = eval_value(
+        page,
+        "(async () => { try { const r = await fetch('/m-meine-anzeigen-verwalten.json?sort=DEFAULT&pageNum=1', {credentials:'include', headers:{accept:'application/json'}}); \
+         const t = await r.text(); try { const j = JSON.parse(t); return {ok: r.ok && Array.isArray(j.ads)}; } catch { return {ok:false}; } } catch(e) { return {ok:false}; } })()",
+    )
+    .await?;
+    let logged_in = r["ok"].as_bool().unwrap_or(false);
+    let user = if logged_in {
+        kamcp(page, "loggedInUser()").await.unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
+    Ok(AccountStatus {
+        logged_in,
+        name: user["name"].as_str().map(str::to_string),
+        user_id: user.get("userId").cloned().filter(|v| !v.is_null()),
+    })
+}
+
+/// Opens the login page in the visible Chrome window and waits for the user to sign in.
+pub async fn login(page: &Page, timeout: Duration) -> Result<AccountStatus> {
+    let s = status(page).await?;
+    if s.logged_in {
+        return Ok(s);
+    }
+    goto(page, LOGIN_URL).await?;
+    let _ = page.bring_to_front().await;
+    let end = tokio::time::Instant::now() + timeout;
+    loop {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        // Only check via fetch once the user has left the login/SSO pages, so we don't disturb typing.
+        let url = current_url(page).await;
+        if url.starts_with(BASE_URL) && !url.contains("einloggen") {
+            let s = status(page).await?;
+            if s.logged_in {
+                return Ok(s);
+            }
+        }
+        if tokio::time::Instant::now() >= end {
+            bail!(
+                "Nicht angemeldet. Bitte im geöffneten Chrome-Fenster bei Kleinanzeigen anmelden \
+                 und das Tool danach erneut aufrufen."
+            );
+        }
+    }
+}
+
+async fn require_login(page: &Page) -> Result<()> {
+    if !status(page).await?.logged_in {
+        bail!(
+            "Nicht bei Kleinanzeigen angemeldet. Zuerst das Tool `login` aufrufen und im Chrome-Fenster anmelden."
+        );
+    }
+    Ok(())
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct MyAd {
+    pub id: Value,
+    pub title: String,
+    pub price: Option<String>,
+    pub price_type: Option<String>,
+    pub state: Option<String>,
+    pub category: Option<String>,
+    pub activated: Option<String>,
+    pub ends: Option<String>,
+    pub views: Option<i64>,
+    pub watchers: Option<i64>,
+    pub replies: Option<i64>,
+    pub url: Option<String>,
+}
+
+pub async fn list_my_ads(page: &Page) -> Result<Vec<MyAd>> {
+    require_login(page).await?;
+    let mut out = Vec::new();
+    for page_num in 1..=40 {
+        let j = eval_value(
+            page,
+            &format!(
+                "(async () => {{ const r = await fetch('/m-meine-anzeigen-verwalten.json?sort=DEFAULT&pageNum={page_num}', {{credentials:'include'}}); return await r.json(); }})()"
+            ),
+        )
+        .await?;
+        let ads = j["ads"].as_array().cloned().unwrap_or_default();
+        for a in &ads {
+            let s = |k: &str| a[k].as_str().map(str::to_string);
+            out.push(MyAd {
+                id: a["id"].clone(),
+                title: s("title").unwrap_or_default(),
+                price: s("price"),
+                price_type: s("adPriceType"),
+                state: s("state"),
+                category: s("category"),
+                activated: s("activationDate"),
+                ends: s("endDate"),
+                views: a["viewCount"].as_i64(),
+                watchers: a["watchCount"].as_i64(),
+                replies: a["replies"].as_i64(),
+                url: s("seoUrl"),
+            });
+        }
+        let last = j["paging"]["last"].as_u64().unwrap_or(1);
+        if ads.is_empty() || page_num as u64 >= last {
+            break;
+        }
+    }
+    Ok(out)
+}
+
+pub async fn delete_ad(page: &Page, ad_id: u64) -> Result<String> {
+    require_login(page).await?;
+    goto(page, MY_ADS_URL).await?;
+    wait_until(
+        page,
+        "document.readyState === 'complete'",
+        Duration::from_secs(15),
+    )
+    .await?;
+    let mut token = Value::Null;
+    for _ in 0..20 {
+        token = kamcp(page, "csrfToken()").await?;
+        if token.is_string() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let token = token
+        .as_str()
+        .ok_or_else(|| anyhow!("CSRF-Token nicht gefunden"))?
+        .to_string();
+    let r = eval_value(
+        page,
+        &format!(
+            "(async () => {{ const r = await fetch('/m-anzeigen-loeschen.json?ids={ad_id}', {{method:'POST', credentials:'include', headers:{{'x-csrf-token': {}}}}}); return {{status: r.status}}; }})()",
+            q(&token)
+        ),
+    )
+    .await?;
+    match r["status"].as_u64() {
+        Some(200) => Ok(format!("Anzeige {ad_id} gelöscht.")),
+        Some(404) => Ok(format!(
+            "Anzeige {ad_id} nicht gefunden (evtl. schon gelöscht)."
+        )),
+        other => bail!("Löschen fehlgeschlagen, HTTP-Status {other:?}"),
+    }
+}
+
+#[derive(Debug, Default, Serialize, JsonSchema)]
+pub struct FormReport {
+    pub dry_run: bool,
+    pub submitted: bool,
+    pub ad_id: Option<String>,
+    pub ad_url: Option<String>,
+    /// Snapshot of the filled form as Kleinanzeigen sees it.
+    pub form: Value,
+    pub warnings: Vec<String>,
+    pub next_step: Option<String>,
+}
+
+async fn select_price_type(
+    page: &Page,
+    ptype: PriceType,
+    warnings: &mut Vec<String>,
+) -> Result<()> {
+    let current: String = eval(
+        page,
+        "document.querySelector('input[name=\"priceType\"]')?.value || ''",
+    )
+    .await?;
+    let want = match ptype {
+        PriceType::Fixed => "FIXED",
+        PriceType::Negotiable => "NEGOTIABLE",
+        PriceType::GiveAway => "GIVE_AWAY",
+    };
+    if current == want {
+        return Ok(());
+    }
+    let r = kamcp(
+        page,
+        &format!("selectCombo('ad-price-type', {})", q(ptype.label())),
+    )
+    .await?;
+    if !r["ok"].as_bool().unwrap_or(false) {
+        warnings.push(format!(
+            "Preistyp konnte nicht gesetzt werden: {}",
+            r["error"]
+        ));
+    }
+    Ok(())
+}
+
+async fn choose_category(page: &Page, want: &[String], warnings: &mut Vec<String>) -> Result<()> {
+    kamcp(page, "waitForSuggestions(10000)").await?;
+    let want_js = serde_json::to_string(want)?;
+    let picked = kamcp(page, &format!("pickSuggestion({want_js})")).await?;
+    if picked.is_object() {
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        return Ok(());
+    }
+    if want.is_empty() {
+        bail!("Kleinanzeigen hat keine Kategorie vorgeschlagen – bitte `category` angeben.");
+    }
+    let r = kamcp(page, &format!("pickViaDialog({want_js})")).await?;
+    if !r["ok"].as_bool().unwrap_or(false) {
+        let available = r.get("available").cloned().unwrap_or(Value::Null);
+        bail!(
+            "Kategorie konnte nicht gewählt werden: {}. Gewählter Pfad: {}. Mögliche Werte an dieser Stelle: {}. \
+             Vorschläge von Kleinanzeigen: {}",
+            r["error"],
+            r["path"],
+            available,
+            kamcp(page, "suggestions()").await.unwrap_or(Value::Null)
+        );
+    }
+    if let Some(path) = r["path"].as_array()
+        && path.len() > want.len()
+    {
+        warnings.push(format!("Kategorie automatisch ergänzt zu {}", r["path"]));
+    }
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    Ok(())
+}
+
+async fn fill_attributes(page: &Page, ad: &AdDraft, warnings: &mut Vec<String>) -> Result<()> {
+    let fields = kamcp(page, "attributeFields()").await?;
+    let fields = fields.as_array().cloned().unwrap_or_default();
+    for (key, value) in &ad.attributes {
+        let k = key.to_lowercase();
+        let field = fields.iter().find(|f| {
+            f["key"].as_str().is_some_and(|id| {
+                id.to_lowercase() == k || id.to_lowercase().ends_with(&format!(".{k}"))
+            }) || f["label"].as_str().is_some_and(|l| l.to_lowercase() == k)
+        });
+        let Some(field) = field else {
+            if k == "zustand" || k == "condition" {
+                continue; // handled separately
+            }
+            warnings.push(format!(
+                "Merkmal \"{key}\" gibt es in dieser Kategorie nicht. Vorhanden: {}",
+                fields
+                    .iter()
+                    .filter_map(|f| f["label"].as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+            continue;
+        };
+        let id = field["key"].as_str().unwrap_or_default();
+        let r = kamcp(page, &format!("selectCombo({}, {})", q(id), q(value))).await?;
+        if !r["ok"].as_bool().unwrap_or(false) {
+            warnings.push(format!(
+                "{key}: {} – mögliche Werte: {}",
+                r["error"], r["available"]
+            ));
+        }
+    }
+    // Report required attributes that are still empty, with their options.
+    let fields = kamcp(page, "attributeFields()").await?;
+    for f in fields.as_array().into_iter().flatten() {
+        if f["required"].as_bool().unwrap_or(false)
+            && f["value"].as_str().unwrap_or_default().is_empty()
+        {
+            let id = f["key"].as_str().unwrap_or_default();
+            let opts = kamcp(page, &format!("comboOptions({})", q(id)))
+                .await
+                .unwrap_or(Value::Null);
+            warnings.push(format!(
+                "Pflichtfeld \"{}\" ist leer. Über attributes setzen, mögliche Werte: {}",
+                f["label"].as_str().unwrap_or(id),
+                opts
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Fills the "Anzeige aufgeben" form. With `dry_run` the form stays open in Chrome for review.
+pub async fn publish(page: &Page, ad: &AdDraft, dry_run: bool) -> Result<FormReport> {
+    ad.validate().map_err(|e| anyhow!(e))?;
+    require_login(page).await?;
+    let mut warnings = Vec::new();
+
+    goto(page, POST_AD_URL).await?;
+    if !wait_until(
+        page,
+        "document.getElementById('ad-title')",
+        Duration::from_secs(20),
+    )
+    .await?
+    {
+        bail!(
+            "Formular nicht geladen (aktuelle Seite: {})",
+            current_url(page).await
+        );
+    }
+    let _ = page.bring_to_front().await;
+
+    if ad.wanted {
+        kamcp(page, "clickRadio('ad-type-WANTED')").await?;
+    }
+    if !ad.images.is_empty() {
+        browser::upload_files(page, "input[type=file]", &ad.images).await?;
+        let n = ad.images.len();
+        let done = wait_until(
+            page,
+            &format!("window.__kamcp && window.__kamcp.imageCount() >= {n}"),
+            Duration::from_secs(25 + 5 * n as u64),
+        )
+        .await?;
+        if !done {
+            let seen = kamcp(page, "imageCount()").await?;
+            warnings.push(format!(
+                "{n} Bilder übergeben, im Formular erkannt: {seen}. Bitte im Fenster prüfen."
+            ));
+        }
+    }
+
+    set_text(page, "#ad-title", &ad.title).await?;
+    choose_category(page, &ad.category, &mut warnings).await?;
+
+    set_text(page, "#ad-description", &ad.description).await?;
+    fill_attributes(page, ad, &mut warnings).await?;
+
+    let condition = ad.condition.clone().or_else(|| {
+        ad.attributes
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("zustand") || k.eq_ignore_ascii_case("condition"))
+            .map(|(_, v)| v.clone())
+    });
+    if let Some(c) = condition {
+        match condition_value(&c) {
+            Some(v) => {
+                let r = kamcp(page, &format!("setCondition({})", q(v))).await?;
+                if !r["ok"].as_bool().unwrap_or(false) {
+                    warnings.push(format!("Zustand: {}", r["error"]));
+                }
+            }
+            None => warnings.push(format!(
+                "Unbekannter Zustand \"{c}\" – erlaubt: Neu, Sehr Gut, Gut, In Ordnung"
+            )),
+        }
+    }
+
+    if let Some(ship) = ad.shipping {
+        let id = if ship {
+            "ad-shipping-enabled-yes"
+        } else {
+            "ad-shipping-enabled-no"
+        };
+        if !kamcp(page, &format!("clickRadio('{id}')"))
+            .await?
+            .as_bool()
+            .unwrap_or(false)
+        {
+            warnings.push("Versand-Auswahl gibt es in dieser Kategorie nicht".into());
+        }
+        tokio::time::sleep(Duration::from_millis(600)).await;
+    }
+
+    select_price_type(page, ad.price_type, &mut warnings).await?;
+    if let Some(p) = ad.price
+        && ad.price_type != PriceType::GiveAway
+    {
+        set_text(page, "#ad-price-amount", &p.to_string()).await?;
+    }
+    tokio::time::sleep(Duration::from_millis(800)).await;
+
+    if let Some(bn) = ad.buy_now {
+        let id = if bn {
+            "ad-buy-now-true"
+        } else {
+            "ad-buy-now-false"
+        };
+        if !kamcp(page, &format!("clickRadio('{id}')"))
+            .await?
+            .as_bool()
+            .unwrap_or(false)
+            && bn
+        {
+            warnings.push(
+                "\"Direkt kaufen\" ist für diese Anzeige nicht verfügbar (meist nur mit Versand)"
+                    .into(),
+            );
+        }
+    }
+    let unchecked = kamcp(page, "uncheckPaidFeatures()").await?;
+    if unchecked.as_u64().unwrap_or(0) > 0 {
+        warnings.push(
+            "Kostenpflichtige Zusatzoptionen waren vorausgewählt und wurden abgewählt".into(),
+        );
+    }
+
+    let form = kamcp(page, "formState()").await?;
+    if form["categoryId"].as_str().unwrap_or_default().is_empty() {
+        warnings.push("Keine Kategorie gesetzt".into());
+    }
+    if dry_run {
+        return Ok(FormReport {
+            dry_run: true,
+            form,
+            warnings,
+            next_step: Some(
+                "Formular ist im Chrome-Fenster ausgefüllt, aber NICHT abgeschickt. Prüfen und dann \
+                 publish_ad mit dry_run=false aufrufen (oder im Fenster selbst auf \"Anzeige aufgeben\" klicken)."
+                    .into(),
+            ),
+            ..Default::default()
+        });
+    }
+    if warnings
+        .iter()
+        .any(|w| w.starts_with("Pflichtfeld") || w == "Keine Kategorie gesetzt")
+    {
+        return Ok(FormReport {
+            dry_run: false,
+            form,
+            warnings,
+            next_step: Some("Nicht abgeschickt, weil Pflichtangaben fehlen.".into()),
+            ..Default::default()
+        });
+    }
+    submit_and_wait(page, &["Anzeige aufgeben"], form, warnings).await
+}
+
+async fn submit_and_wait(
+    page: &Page,
+    button_texts: &[&str],
+    form: Value,
+    mut warnings: Vec<String>,
+) -> Result<FormReport> {
+    let before = current_url(page).await;
+    let texts = serde_json::to_string(button_texts)?;
+    let clicked: bool = eval(
+        page,
+        &format!("(() => {{ const b = window.__kamcp.submitButton({texts}); if (!b) return false; b.scrollIntoView({{block:'center'}}); b.click(); return true; }})()"),
+    )
+    .await?;
+    if !clicked {
+        bail!("Absende-Button {button_texts:?} nicht gefunden");
+    }
+    // Wait for the confirmation page; give the user time for a captcha or extra step in the window.
+    let started = tokio::time::Instant::now();
+    let end = started + Duration::from_secs(180);
+    loop {
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        let url = current_url(page).await;
+        if let Some(id) = url
+            .split("adId=")
+            .nth(1)
+            .filter(|_| url.contains("bestaetigung"))
+        {
+            let id = id.split('&').next().unwrap_or(id).to_string();
+            return Ok(FormReport {
+                submitted: true,
+                ad_url: Some(format!("{BASE_URL}/s-anzeige/{id}")),
+                ad_id: Some(id),
+                form,
+                warnings,
+                ..Default::default()
+            });
+        }
+        // Edit forms go back to "Meine Anzeigen" after saving.
+        if url != before && url.contains("meine-anzeigen") {
+            return Ok(FormReport {
+                submitted: true,
+                form,
+                warnings,
+                ad_url: Some(url),
+                ..Default::default()
+            });
+        }
+        if url == before && started.elapsed() > Duration::from_secs(4) {
+            let errors = kamcp(page, "errors()").await.unwrap_or(Value::Null);
+            if errors.as_array().is_some_and(|a| !a.is_empty()) {
+                warnings.push(format!("Kleinanzeigen meldet: {errors}"));
+                return Ok(FormReport {
+                    submitted: false,
+                    form: kamcp(page, "formState()").await.unwrap_or(form),
+                    warnings,
+                    next_step: Some(
+                        "Nicht gespeichert – Fehler im Formular korrigieren (siehe warnings)."
+                            .into(),
+                    ),
+                    ..Default::default()
+                });
+            }
+        }
+        if tokio::time::Instant::now() >= end {
+            return Ok(FormReport {
+                submitted: false,
+                form,
+                warnings,
+                next_step: Some(format!(
+                    "Keine Bestätigung nach 3 Minuten. Aktuelle Seite: {url}. Evtl. ist im Chrome-Fenster ein \
+                     Zwischenschritt (z. B. Captcha) offen – dort abschließen und mit list_my_ads prüfen."
+                )),
+                ..Default::default()
+            });
+        }
+    }
+}
+
+/// Changes price (and optionally price type) of an existing ad via the edit form.
+pub async fn update_price(
+    page: &Page,
+    ad_id: u64,
+    price: Option<u32>,
+    price_type: Option<PriceType>,
+    dry_run: bool,
+) -> Result<FormReport> {
+    require_login(page).await?;
+    goto(
+        page,
+        &format!("{BASE_URL}/p-anzeige-bearbeiten.html?adId={ad_id}"),
+    )
+    .await?;
+    if !wait_until(
+        page,
+        "document.getElementById('ad-price-amount')",
+        Duration::from_secs(20),
+    )
+    .await?
+    {
+        bail!(
+            "Bearbeiten-Formular für {ad_id} nicht geladen (aktuelle Seite: {})",
+            current_url(page).await
+        );
+    }
+    let mut warnings = Vec::new();
+    if let Some(pt) = price_type {
+        select_price_type(page, pt, &mut warnings).await?;
+    }
+    if let Some(p) = price {
+        set_text(page, "#ad-price-amount", &p.to_string()).await?;
+    }
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    kamcp(page, "uncheckPaidFeatures()").await?;
+    let form = kamcp(page, "formState()").await?;
+    if dry_run {
+        return Ok(FormReport {
+            dry_run: true,
+            form,
+            warnings,
+            next_step: Some("Änderung im Chrome-Fenster eingetragen, aber nicht gespeichert. Mit dry_run=false speichern.".into()),
+            ..Default::default()
+        });
+    }
+    submit_and_wait(
+        page,
+        &["Anzeige speichern", "Änderungen speichern"],
+        form,
+        warnings,
+    )
+    .await
+}
+
+/// Collects a short JSON overview for the status tool.
+pub async fn status_json(page: &Page, profile: &std::path::Path) -> Result<Value> {
+    let s = status(page)
+        .await
+        .context("Status konnte nicht ermittelt werden")?;
+    Ok(json!({
+        "logged_in": s.logged_in,
+        "name": s.name,
+        "user_id": s.user_id,
+        "chrome_profile": profile.display().to_string(),
+    }))
+}
