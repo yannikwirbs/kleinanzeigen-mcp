@@ -75,7 +75,7 @@ pub async fn login(page: &Page, wait: Duration) -> Result<AccountStatus> {
     })
 }
 
-async fn require_login(page: &Page) -> Result<()> {
+pub async fn require_login(page: &Page) -> Result<()> {
     if !status(page).await?.logged_in {
         bail!(
             "Nicht bei Kleinanzeigen angemeldet. Zuerst das Tool `login` aufrufen und im Browser-Fenster anmelden."
@@ -92,8 +92,10 @@ pub struct MyAd {
     pub price_type: Option<String>,
     pub state: Option<String>,
     pub category: Option<String>,
+    pub created: Option<String>,
     pub activated: Option<String>,
     pub ends: Option<String>,
+    pub buy_now: Option<bool>,
     pub views: Option<i64>,
     pub watchers: Option<i64>,
     pub replies: Option<i64>,
@@ -121,8 +123,10 @@ pub async fn list_my_ads(page: &Page) -> Result<Vec<MyAd>> {
                 price_type: s("adPriceType"),
                 state: s("state"),
                 category: s("category"),
+                created: s("creationDate"),
                 activated: s("activationDate"),
                 ends: s("endDate"),
+                buy_now: a["buyNowEligible"].as_bool(),
                 views: a["viewCount"].as_i64(),
                 watchers: a["watchCount"].as_i64(),
                 replies: a["replies"].as_i64(),
@@ -135,6 +139,23 @@ pub async fn list_my_ads(page: &Page) -> Result<Vec<MyAd>> {
         }
     }
     Ok(out)
+}
+
+/// CSRF token for account actions, read from the profile JSON (works on any kleinanzeigen.de page).
+pub async fn csrf_token(page: &Page) -> Result<String> {
+    browser::ensure_on_site(page).await?;
+    let v = eval_value(
+        page,
+        "(async () => { try { const r = await fetch('/m-mein-profil.json', {credentials:'include'}); return (await r.json()).csrfToken || null; } catch { return null; } })()",
+    )
+    .await?;
+    if let Some(t) = v.as_str() {
+        return Ok(t.to_string());
+    }
+    let t = kamcp(page, "csrfToken()").await?;
+    t.as_str()
+        .map(str::to_string)
+        .ok_or_else(|| anyhow!("CSRF-Token nicht gefunden"))
 }
 
 pub async fn delete_ad(page: &Page, ad_id: u64) -> Result<String> {
@@ -549,24 +570,53 @@ pub async fn publish(page: &Page, ad: &AdDraft, dry_run: bool) -> Result<FormRep
     }
     let mut report = submit_and_wait(page, &["Anzeige aufgeben"], form, warnings).await?;
     report.price_check = price_check;
-    if let Some(id) = report.ad_id.clone() {
-        // Kleinanzeigen often holds new ads back for review; tell the user instead of looking lost.
-        tokio::time::sleep(Duration::from_secs(3)).await;
-        match list_my_ads(page).await {
-            Ok(ads) if ads.iter().any(|a| id_matches(&a.id, &id)) => {
-                report.next_step = Some("Anzeige ist unter \"Meine Anzeigen\" sichtbar.".into());
-            }
-            Ok(_) => {
-                report.next_step = Some(
-                    "Von Kleinanzeigen angenommen, aber noch nicht unter \"Meine Anzeigen\" sichtbar – \
-                     vermutlich in Prüfung. Später mit list_my_ads nachsehen."
-                        .into(),
-                );
-            }
-            Err(e) => report
-                .warnings
-                .push(format!("Sichtbarkeit nicht geprüft: {e}")),
+    check_visible(page, &mut report).await;
+    Ok(report)
+}
+
+/// After a new ad was accepted, tells whether it already shows up under "Meine Anzeigen".
+async fn check_visible(page: &Page, report: &mut FormReport) {
+    let Some(id) = report.ad_id.clone() else {
+        return;
+    };
+    // Kleinanzeigen often holds new ads back for review; tell the user instead of looking lost.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    match list_my_ads(page).await {
+        Ok(ads) if ads.iter().any(|a| id_matches(&a.id, &id)) => {
+            report.next_step = Some("Anzeige ist unter \"Meine Anzeigen\" sichtbar.".into());
         }
+        Ok(_) => {
+            report.next_step = Some(
+                "Von Kleinanzeigen angenommen, aber noch nicht unter \"Meine Anzeigen\" sichtbar – \
+                 vermutlich in Prüfung. Später mit list_my_ads nachsehen."
+                    .into(),
+            );
+        }
+        Err(e) => report
+            .warnings
+            .push(format!("Sichtbarkeit nicht geprüft: {e}")),
+    }
+}
+
+/// Submits whatever is currently in the ad form in the browser window (new ad or edit),
+/// e.g. after the user changed something by hand.
+pub async fn submit_open_form(page: &Page) -> Result<FormReport> {
+    let url = current_url(page).await;
+    let editing = url.contains("anzeige-bearbeiten");
+    if !editing && !url.contains("anzeige-aufgeben-schritt2") {
+        bail!("Im Browser-Fenster ist kein Anzeigen-Formular offen (aktuelle Seite: {url})");
+    }
+    browser::inject(page).await?;
+    kamcp(page, "uncheckPaidFeatures()").await?;
+    let form = kamcp(page, "formState()").await?;
+    let buttons: &[&str] = if editing {
+        &["Anzeige speichern", "Änderungen speichern"]
+    } else {
+        &["Anzeige aufgeben"]
+    };
+    let mut report = submit_and_wait(page, buttons, form, Vec::new()).await?;
+    if !editing {
+        check_visible(page, &mut report).await;
     }
     Ok(report)
 }
@@ -705,14 +755,42 @@ async fn submit_and_wait(
     }
 }
 
-/// Changes price (and optionally price type) of an existing ad via the edit form.
-pub async fn update_price(
+/// Changes to an existing ad. Fields left empty stay as they are.
+#[derive(Debug, Default, Clone)]
+pub struct AdEdit {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub price: Option<u32>,
+    pub price_type: Option<PriceType>,
+    /// Replaces all photos of the ad.
+    pub images: Option<Vec<std::path::PathBuf>>,
+}
+
+/// Edits an existing ad via Kleinanzeigen's edit form.
+pub async fn update_ad(
     page: &Page,
     ad_id: u64,
-    price: Option<u32>,
-    price_type: Option<PriceType>,
+    edit: &AdEdit,
     dry_run: bool,
 ) -> Result<FormReport> {
+    if let Some(t) = &edit.title
+        && t.chars().count() > 65
+    {
+        bail!("Titel ist länger als 65 Zeichen");
+    }
+    if let Some(d) = &edit.description
+        && d.chars().count() > 4000
+    {
+        bail!("Beschreibung ist länger als 4000 Zeichen");
+    }
+    if let Some(imgs) = &edit.images {
+        if imgs.is_empty() || imgs.len() > 20 {
+            bail!("images: 1 bis 20 Fotos angeben");
+        }
+        if let Some(missing) = imgs.iter().find(|p| !p.is_file()) {
+            bail!("Foto nicht gefunden: {}", missing.display());
+        }
+    }
     require_login(page).await?;
     goto(
         page,
@@ -721,22 +799,36 @@ pub async fn update_price(
     .await?;
     if !wait_until(
         page,
-        "(() => { const t = document.getElementById('ad-price-amount'); return t && !t.closest('astro-island[ssr]'); })()",
+        "(() => { const t = document.getElementById('ad-price-amount') || document.getElementById('ad-title'); return t && !t.closest('astro-island[ssr]'); })()",
         Duration::from_secs(20),
     )
     .await?
     {
         bail!(
-            "Bearbeiten-Formular für {ad_id} nicht geladen (aktuelle Seite: {})",
+            "Bearbeiten-Formular für {ad_id} nicht geladen (aktuelle Seite: {}). Anzeigen in Prüfung lassen sich nicht bearbeiten.",
             current_url(page).await
         );
     }
+    let _ = page.bring_to_front().await;
     let mut warnings = Vec::new();
-    if let Some(pt) = price_type {
+    if let Some(t) = &edit.title {
+        set_text(page, "#ad-title", t).await?;
+    }
+    if let Some(d) = &edit.description {
+        set_text(page, "#ad-description", d).await?;
+    }
+    if let Some(pt) = edit.price_type {
         select_price_type(page, pt, &mut warnings).await?;
     }
-    if let Some(p) = price {
+    if let Some(p) = edit.price {
         set_text(page, "#ad-price-amount", &p.to_string()).await?;
+    }
+    if let Some(imgs) = &edit.images {
+        let removed = kamcp(page, "removeAllImages()").await?;
+        if removed["left"].as_u64().unwrap_or(0) > 0 {
+            warnings.push(format!("Nicht alle alten Fotos entfernt: {removed}"));
+        }
+        upload_images(page, imgs, &mut warnings).await?;
     }
     tokio::time::sleep(Duration::from_millis(600)).await;
     kamcp(page, "uncheckPaidFeatures()").await?;
@@ -746,7 +838,7 @@ pub async fn update_price(
             dry_run: true,
             form,
             warnings,
-            next_step: Some("Änderung im Browser-Fenster eingetragen, aber nicht gespeichert. Mit dry_run=false speichern.".into()),
+            next_step: Some("Änderung im Browser-Fenster eingetragen, aber nicht gespeichert. Mit dry_run=false speichern (oder submit_open_form).".into()),
             ..Default::default()
         });
     }
@@ -757,6 +849,22 @@ pub async fn update_price(
         warnings,
     )
     .await
+}
+
+/// Changes price (and optionally price type) of an existing ad via the edit form.
+pub async fn update_price(
+    page: &Page,
+    ad_id: u64,
+    price: Option<u32>,
+    price_type: Option<PriceType>,
+    dry_run: bool,
+) -> Result<FormReport> {
+    let edit = AdEdit {
+        price,
+        price_type,
+        ..Default::default()
+    };
+    update_ad(page, ad_id, &edit, dry_run).await
 }
 
 /// Collects a short JSON overview for the status tool.

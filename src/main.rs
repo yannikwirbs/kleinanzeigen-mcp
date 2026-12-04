@@ -6,6 +6,8 @@ mod browser;
 mod folder;
 mod http;
 mod listing;
+mod manage;
+mod messages;
 mod price;
 mod search;
 mod server;

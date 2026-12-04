@@ -4,6 +4,8 @@ use crate::browser::{self, BrowserManager, BrowserSettings};
 use crate::folder;
 use crate::http::{self, Fetched};
 use crate::listing::{listing_url, parse_listing};
+use crate::manage::{self, AdState, ReduceRule};
+use crate::messages;
 use crate::search::{self, SearchQuery, Sort, build_search_url, parse_search_page, price_stats};
 use anyhow::{Result, anyhow};
 use rmcp::handler::server::router::tool::ToolRouter;
@@ -155,6 +157,88 @@ pub struct DeleteArgs {
     /// Id of one of your own ads (see list_my_ads).
     pub ad_id: u64,
     /// Must be true. Deleting cannot be undone – ask the user first.
+    pub confirm: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct UpdateAdArgs {
+    /// Id of one of your own ads (see list_my_ads).
+    pub ad_id: u64,
+    /// New title (max. 65 characters).
+    #[serde(default)]
+    pub title: Option<String>,
+    /// New description (max. 4000 characters).
+    #[serde(default)]
+    pub description: Option<String>,
+    /// New price in whole euros.
+    #[serde(default)]
+    pub price: Option<u32>,
+    #[serde(default)]
+    pub price_type: Option<PriceType>,
+    /// Replaces ALL photos with these files (absolute paths, max. 20).
+    #[serde(default)]
+    pub images: Option<Vec<PathBuf>>,
+    /// true (default): fill in the edit form but don't save. false: save.
+    #[serde(default = "default_true")]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SetStateArgs {
+    /// Id of one of your own ads (see list_my_ads).
+    pub ad_id: u64,
+    /// reserved = "Reserviert" (paused, hidden from search), active = back online, extend = extend runtime.
+    pub state: AdState,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ReduceArgs {
+    /// Only ads unchanged for at least this many days (since publishing or the last reduction). Default 7.
+    #[serde(default)]
+    pub min_age_days: Option<i64>,
+    /// Lower by this many percent. Default 20.
+    #[serde(default)]
+    pub percent: Option<u32>,
+    /// Never go below this price in euros. Default 1.
+    #[serde(default)]
+    pub min_price: Option<u32>,
+    /// true (default): only show the plan. false: change the prices.
+    #[serde(default = "default_true")]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct OverviewArgs {
+    /// Folder that contains one subfolder per item (each with Anzeige.txt + photos).
+    pub root: PathBuf,
+    /// Also check which items are already online in the signed-in account (needs the browser). Default true.
+    #[serde(default = "default_true")]
+    pub check_account: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ConversationsArgs {
+    /// Maximum number of conversations, newest first. Default 20.
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// Only conversations with unread messages.
+    #[serde(default)]
+    pub unread_only: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ConversationArgs {
+    /// Conversation id from list_conversations.
+    pub conversation_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SendMessageArgs {
+    /// Conversation id from list_conversations.
+    pub conversation_id: String,
+    /// The message text.
+    pub text: String,
+    /// Must be true. Only send after the user approved this exact text.
     pub confirm: bool,
 }
 
@@ -523,6 +607,191 @@ impl KleinanzeigenServer {
     }
 
     #[tool(
+        name = "submit_open_form",
+        description = "Submits the ad form exactly as it is in the browser window right now (new ad or edit), \
+                       e.g. after the user changed something by hand. Only call after the user agreed."
+    )]
+    async fn submit_open_form(&self) -> Result<String, String> {
+        let r = self
+            .with_page(Duration::from_secs(240), |page| async move {
+                account::submit_open_form(&page).await
+            })
+            .await
+            .map_err(err)?;
+        to_json(&r)
+    }
+
+    #[tool(
+        name = "update_ad",
+        description = "Edits one of your own ads: title, description, price, price type and/or photos (replaces all). \
+                       dry_run defaults to true (fill the edit form only)."
+    )]
+    async fn update_ad(&self, Parameters(a): Parameters<UpdateAdArgs>) -> Result<String, String> {
+        let edit = account::AdEdit {
+            title: a.title,
+            description: a.description,
+            price: a.price,
+            price_type: a.price_type,
+            images: a.images,
+        };
+        if edit.title.is_none()
+            && edit.description.is_none()
+            && edit.price.is_none()
+            && edit.price_type.is_none()
+            && edit.images.is_none()
+        {
+            return Err(
+                "Nichts zu ändern: title, description, price, price_type oder images angeben"
+                    .into(),
+            );
+        }
+        let (id, dry) = (a.ad_id, a.dry_run);
+        let r = self
+            .with_page(Duration::from_secs(400), |page| async move {
+                account::update_ad(&page, id, &edit, dry).await
+            })
+            .await
+            .map_err(err)?;
+        to_json(&r)
+    }
+
+    #[tool(
+        name = "set_ad_state",
+        description = "Marks one of your own ads as reserved (\"Reserviert\", paused), active again, or extends its runtime. \
+                       To mark an item as sold, delete the ad with delete_ad."
+    )]
+    async fn set_ad_state(
+        &self,
+        Parameters(a): Parameters<SetStateArgs>,
+    ) -> Result<String, String> {
+        self.with_page(Duration::from_secs(90), |page| async move {
+            manage::set_state(&page, a.ad_id, a.state).await
+        })
+        .await
+        .map_err(err)
+    }
+
+    #[tool(
+        name = "reduce_stale_prices",
+        description = "Lowers the price of active ads that haven't sold for a while: ads unchanged for min_age_days \
+                       (default 7) get percent (default 20) off, never below min_price (default 1 €). Remembers its own \
+                       reductions. dry_run defaults to true (plan only)."
+    )]
+    async fn reduce_stale_prices(
+        &self,
+        Parameters(a): Parameters<ReduceArgs>,
+    ) -> Result<String, String> {
+        let rule = ReduceRule {
+            min_age_days: a.min_age_days.unwrap_or(7),
+            percent: a.percent.unwrap_or(20),
+            min_price: a.min_price.unwrap_or(1),
+        };
+        let dry = a.dry_run;
+        let r = self
+            .with_page(Duration::from_secs(1800), |page| async move {
+                manage::reduce_stale_prices(&page, rule, dry).await
+            })
+            .await
+            .map_err(err)?;
+        to_json(&r)
+    }
+
+    #[tool(
+        name = "overview_folders",
+        description = "Lists all prepared ad folders below a root folder (title, price, category, photos, problems) and, \
+                       if signed in, whether each item is already online in the account."
+    )]
+    async fn overview_folders(
+        &self,
+        Parameters(a): Parameters<OverviewArgs>,
+    ) -> Result<String, String> {
+        let mut entries = folder::overview(&a.root).map_err(err)?;
+        let mut note = None;
+        if a.check_account {
+            let ads = self
+                .with_page(Duration::from_secs(120), |page| async move {
+                    account::list_my_ads(&page).await
+                })
+                .await;
+            match ads {
+                Ok(ads) => {
+                    for e in &mut entries {
+                        let Some(t) = &e.title else { continue };
+                        e.listed = Some(
+                            ads.iter()
+                                .find(|ad| folder::same_title(&ad.title, t))
+                                .map(|ad| json!({"id": ad.id, "price": ad.price, "state": ad.state, "views": ad.views, "watchers": ad.watchers}))
+                                .unwrap_or(json!(false)),
+                        );
+                    }
+                }
+                Err(e) => note = Some(format!("Account nicht geprüft: {e:#}")),
+            }
+        }
+        let ready = entries.iter().filter(|e| e.problems.is_none()).count();
+        to_json(&json!({"folders": entries.len(), "ready": ready, "note": note, "items": entries}))
+    }
+
+    #[tool(
+        name = "list_conversations",
+        description = "Lists your Kleinanzeigen message conversations (newest first): item, other person, unread count, \
+                       last message, and whether it looks like a sale via \"Direkt kaufen\" (possible_sale)."
+    )]
+    async fn list_conversations(
+        &self,
+        Parameters(a): Parameters<ConversationsArgs>,
+    ) -> Result<String, String> {
+        let limit = a.limit.unwrap_or(20);
+        let r = self
+            .with_page(Duration::from_secs(90), |page| async move {
+                messages::list_conversations(&page, limit, a.unread_only).await
+            })
+            .await
+            .map_err(err)?;
+        to_json(&r)
+    }
+
+    #[tool(
+        name = "get_conversation",
+        description = "Shows all messages of one conversation plus payment status (Direkt kaufen / Sicher bezahlen). \
+                       Opening it may mark it as read, like on the website."
+    )]
+    async fn get_conversation(
+        &self,
+        Parameters(a): Parameters<ConversationArgs>,
+    ) -> Result<String, String> {
+        let r = self
+            .with_page(Duration::from_secs(90), |page| async move {
+                messages::get_conversation(&page, &a.conversation_id).await
+            })
+            .await
+            .map_err(err)?;
+        to_json(&r)
+    }
+
+    #[tool(
+        name = "send_message",
+        description = "Sends a reply in a conversation. Show the user the exact text first and only send with confirm=true \
+                       after they approved it."
+    )]
+    async fn send_message(
+        &self,
+        Parameters(a): Parameters<SendMessageArgs>,
+    ) -> Result<String, String> {
+        if !a.confirm {
+            return Err(
+                "Nicht gesendet: confirm muss true sein (Text vorher vom Nutzer freigeben lassen)."
+                    .into(),
+            );
+        }
+        self.with_page(Duration::from_secs(90), |page| async move {
+            messages::send_message(&page, &a.conversation_id, &a.text).await
+        })
+        .await
+        .map_err(err)
+    }
+
+    #[tool(
         name = "delete_ad",
         description = "Permanently deletes one of your own ads. Cannot be undone – confirm with the user first and pass confirm=true."
     )]
@@ -561,9 +830,11 @@ impl ServerHandler for KleinanzeigenServer {
             .with_instructions(
             "Kleinanzeigen.de (Germany's classifieds site). Public tools (no login): search_ads, get_ad, price_check. \
              Account tools run in a separate Chrome window where the user signs in once with `login`: \
-             list_my_ads, publish_ad, publish_ad_from_folder, update_ad_price, delete_ad. \
-             publish tools default to dry_run=true – show the user the filled form/summary and only submit \
-             (dry_run=false) after they agree. delete_ad needs explicit confirmation. Never enter passwords; \
+             list_my_ads, publish_ad, publish_ad_from_folder, overview_folders, submit_open_form, update_ad, \
+             update_ad_price, set_ad_state, reduce_stale_prices, delete_ad, list_conversations, get_conversation, \
+             send_message. publish/update/reduce tools default to dry_run=true – show the user the result and only \
+             submit (dry_run=false) after they agree. send_message and delete_ad need explicit confirmation. \
+             Never enter passwords; \
              the user signs in themselves in the Chrome window.",
         )
     }

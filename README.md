@@ -22,11 +22,19 @@ Fotos und Anzeigentext.
 | `list_my_ads` | ja | Eigene Anzeigen mit Preis, Status, Aufrufen, Merkern, Nachrichten |
 | `publish_ad` | ja | Neue Anzeige einstellen (Titel, Fotos, Kategorie, Merkmale, Zustand, Versand, Preis, „Direkt kaufen“) |
 | `publish_ad_from_folder` | ja | Dasselbe aus einem Ordner mit `Anzeige.txt` + Fotos |
-| `update_ad_price` | ja | Preis / Preistyp (Festpreis, VB, Zu verschenken) einer eigenen Anzeige ändern |
-| `delete_ad` | ja | Eigene Anzeige löschen (nur mit `confirm: true`) |
+| `overview_folders` | (ja) | Alle vorbereiteten Ordner auf einen Blick, inkl. „schon online?“ |
+| `submit_open_form` | ja | Formular so abschicken, wie es gerade im Fenster steht (z. B. nach Handänderung) |
+| `update_ad` | ja | Eigene Anzeige bearbeiten: Titel, Beschreibung, Preis, Preistyp, Fotos ersetzen |
+| `update_ad_price` | ja | Nur Preis / Preistyp (Festpreis, VB, Zu verschenken) ändern |
+| `set_ad_state` | ja | Reserviert markieren, wieder aktivieren oder Laufzeit verlängern |
+| `reduce_stale_prices` | ja | Unverkaufte Anzeigen nach X Tagen um Y % senken (nie unter Mindestpreis) |
+| `delete_ad` | ja | Eigene Anzeige löschen, z. B. wenn verkauft (nur mit `confirm: true`) |
+| `list_conversations` | ja | Nachrichten-Übersicht inkl. ungelesen und möglichen „Direkt kaufen“-Verkäufen |
+| `get_conversation` | ja | Alle Nachrichten einer Unterhaltung + Zahlungsstatus |
+| `send_message` | ja | Antwort senden (nur mit `confirm: true`, nachdem du den Text freigegeben hast) |
 | `close_browser` | – | Browser-Fenster schließen (Login bleibt gespeichert) |
 
-**Sicherheitsnetz:** `publish_ad*` arbeitet standardmäßig mit `dry_run: true` – das Formular wird im
+**Sicherheitsnetz:** `publish_ad*`, `update_ad` und `reduce_stale_prices` arbeiten standardmäßig mit `dry_run: true` – das Formular wird im
 Browser-Fenster ausgefüllt, aber **nicht** abgeschickt, damit du es prüfen kannst. Kostenpflichtige Extras
 (Highlight, Top-Anzeige, …) werden immer abgewählt. Löschen braucht eine ausdrückliche Bestätigung.
 

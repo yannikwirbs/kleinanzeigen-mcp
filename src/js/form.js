@@ -328,6 +328,20 @@
       };
     },
 
+    // Edit form: removes all current photos (before uploading replacements).
+    async removeAllImages() {
+      const before = K.imageCount();
+      for (let i = 0; i < 25; i++) {
+        const b = [...document.querySelectorAll("button")].find(
+          (x) => /Bild entfernen/i.test(x.getAttribute("aria-label") || x.innerText || ""),
+        );
+        if (!b) break;
+        b.click();
+        await sleep(300);
+      }
+      return { before, left: K.imageCount() };
+    },
+
     formState() {
       const priceTypeInput = document.querySelector('input[name="priceType"]');
       const checked = (name) => document.querySelector(`input[name="${name}"]:checked`)?.value ?? null;

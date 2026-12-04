@@ -194,6 +194,76 @@ pub fn load_ad_folder(dir: &Path) -> Result<AdDraft> {
     Ok(ad)
 }
 
+/// One prepared ad folder in an overview.
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+pub struct FolderEntry {
+    pub folder: String,
+    pub title: Option<String>,
+    pub price: Option<u32>,
+    pub price_type: Option<PriceType>,
+    pub category: Vec<String>,
+    pub condition: Option<String>,
+    pub photos: usize,
+    /// Problems that would stop publishing (missing fields, too long, …).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problems: Option<String>,
+    /// Filled in by the server when the account's ads were checked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listed: Option<serde_json::Value>,
+}
+
+/// Reads every subfolder of `root` that contains an Anzeige.txt.
+pub fn overview(root: &Path) -> Result<Vec<FolderEntry>> {
+    let mut dirs: Vec<_> = std::fs::read_dir(root)
+        .with_context(|| format!("{} nicht lesbar", root.display()))?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.is_dir() && TEXT_FILE_NAMES.iter().any(|n| p.join(n).is_file()))
+        .collect();
+    dirs.sort();
+    Ok(dirs
+        .iter()
+        .map(|d| {
+            let name = d.to_string_lossy().into_owned();
+            match load_ad_folder(d) {
+                Ok(ad) => FolderEntry {
+                    folder: name,
+                    problems: ad.validate().err(),
+                    title: Some(ad.title),
+                    price: ad.price,
+                    price_type: Some(ad.price_type),
+                    category: ad.category,
+                    condition: ad.condition,
+                    photos: ad.images.len(),
+                    listed: None,
+                },
+                Err(e) => FolderEntry {
+                    folder: name,
+                    title: None,
+                    price: None,
+                    price_type: None,
+                    category: vec![],
+                    condition: None,
+                    photos: 0,
+                    problems: Some(format!("{e:#}")),
+                    listed: None,
+                },
+            }
+        })
+        .collect())
+}
+
+/// Loose title comparison for matching folders to existing ads.
+pub fn same_title(a: &str, b: &str) -> bool {
+    let norm = |s: &str| {
+        s.to_lowercase()
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect::<String>()
+    };
+    norm(a) == norm(b)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,6 +296,15 @@ mod tests {
             (None, PriceType::GiveAway)
         );
         assert_eq!(parse_price_line("15 €"), (Some(15.0), PriceType::Fixed));
+    }
+
+    #[test]
+    fn title_match() {
+        assert!(same_title(
+            "Braun Wanduhr schwarz, Ø 20 cm",
+            "braun wanduhr schwarz Ø 20cm"
+        ));
+        assert!(!same_title("Braun Wanduhr", "Braun Wecker"));
     }
 
     #[test]
