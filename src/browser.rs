@@ -193,6 +193,7 @@ impl BrowserManager {
             Some(p) => p,
             None => browser.new_page("about:blank").await?,
         };
+        auto_leave_page(&page).await;
         Ok(Session {
             browser,
             page,
@@ -285,6 +286,26 @@ pub async fn kamcp(page: &Page, call: &str) -> Result<Value> {
 
 pub async fn current_url(page: &Page) -> String {
     page.url().await.ok().flatten().unwrap_or_default()
+}
+
+/// A half-filled ad form asks "Seite verlassen?" when navigating away, which would block the next
+/// navigation until it times out. Accept exactly that kind of dialog; leave all others alone.
+async fn auto_leave_page(page: &Page) {
+    use chromiumoxide::cdp::browser_protocol::page::{
+        DialogType, EventJavascriptDialogOpening, HandleJavaScriptDialogParams,
+    };
+    let Ok(mut events) = page.event_listener::<EventJavascriptDialogOpening>().await else {
+        tracing::warn!("Dialog-Listener konnte nicht registriert werden");
+        return;
+    };
+    let page = page.clone();
+    tokio::spawn(async move {
+        while let Some(ev) = events.next().await {
+            if ev.r#type == DialogType::Beforeunload {
+                let _ = page.execute(HandleJavaScriptDialogParams::new(true)).await;
+            }
+        }
+    });
 }
 
 pub async fn goto(page: &Page, url: &str) -> Result<()> {
