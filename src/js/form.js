@@ -110,7 +110,7 @@
 
     async pickViaDialog(want) {
       const link = [...document.querySelectorAll("a,button")].find((b) =>
-        /Kategorie (ändern|wählen)|Andere Kategorie/.test(b.innerText || ""),
+        /Kategorie (ändern|wählen)|Andere Kategorie|Wähle (deine|Ihre) Kategorie/.test(b.innerText || ""),
       );
       if (!link) return { ok: false, error: "Link zur Kategorieauswahl nicht gefunden" };
       link.click();
