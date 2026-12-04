@@ -346,7 +346,8 @@ async fn fill_attributes(
                 f["label"].as_str().unwrap_or(id),
                 opts
             ));
-        } else if !f["value"].as_str().unwrap_or_default().is_empty()
+        } else if !f["required"].as_bool().unwrap_or(false)
+            && !f["value"].as_str().unwrap_or_default().is_empty()
             && !attributes.keys().any(|k| field_matches(f, k))
         {
             // Kleinanzeigen guesses some attributes from the title (e.g. "Braun" -> colour brown).
