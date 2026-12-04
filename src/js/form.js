@@ -3,6 +3,31 @@
 (() => {
   if (window.__kamcp) return true;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // Decodes Astro action answers (devalue format: flat array, values are indices).
+  const devalue = (flat) => {
+    if (!Array.isArray(flat)) return null;
+    const memo = new Map();
+    const hydrate = (i) => {
+      if (typeof i !== "number" || i < 0) return null;
+      if (memo.has(i)) return memo.get(i);
+      const v = flat[i];
+      if (Array.isArray(v)) {
+        if (typeof v[0] === "string") return null; // special types (Date, Map, …) – not needed
+        const out = [];
+        memo.set(i, out);
+        v.forEach((x) => out.push(hydrate(x)));
+        return out;
+      }
+      if (v && typeof v === "object") {
+        const o = {};
+        memo.set(i, o);
+        for (const k in v) o[k] = hydrate(v[k]);
+        return o;
+      }
+      return v;
+    };
+    return hydrate(0);
+  };
   const norm = (s) => (s || "").toLowerCase().replace(/\s+/g, " ").trim();
   const firstLine = (el) => (el?.innerText || "").split("\n")[0].trim();
   const visible = (el) => !!el && !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length);
@@ -294,27 +319,7 @@
       });
       if (!r.ok) return { ok: false, error: `HTTP ${r.status}` };
       const flat = await r.json();
-      const memo = new Map();
-      const hydrate = (i) => {
-        if (typeof i !== "number" || i < 0) return null;
-        if (memo.has(i)) return memo.get(i);
-        const v = flat[i];
-        if (Array.isArray(v)) {
-          if (typeof v[0] === "string") return null; // special types (Date, Map, …) – not needed
-          const out = [];
-          memo.set(i, out);
-          v.forEach((x) => out.push(hydrate(x)));
-          return out;
-        }
-        if (v && typeof v === "object") {
-          const o = {};
-          memo.set(i, o);
-          for (const k in v) o[k] = hydrate(v[k]);
-          return o;
-        }
-        return v;
-      };
-      const d = Array.isArray(flat) ? hydrate(0) : null;
+      const d = devalue(flat);
       if (!d || d.recommendedPrice == null) return { ok: false, error: "keine Preisempfehlung" };
       const range = (d.priceRange || []).map((x) => x.price);
       return {
@@ -340,6 +345,56 @@
         await sleep(300);
       }
       return { before, left: K.imageCount() };
+    },
+
+    // Category names from the root down to `id`, e.g. ["Haus & Garten", "Wohnzimmer"].
+    async categoryPath(id) {
+      const r = await fetch("/_actions/postListingWeb.categoryTree.getTree/", {
+        method: "POST",
+        credentials: "include",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: "{}",
+      });
+      if (!r.ok) return null;
+      const roots = devalue(await r.json()) || [];
+      const find = (nodes, path) => {
+        for (const n of nodes || []) {
+          const p = [...path, n.name];
+          if (String(n.id) === String(id)) return p;
+          const hit = find(n.children, p);
+          if (hit) return hit;
+        }
+        return null;
+      };
+      return find(roots, []);
+    },
+
+    // Everything needed to re-create an ad, read from its edit form.
+    exportForm() {
+      const checkedVal = (name) => document.querySelector(`input[name="${name}"]:checked`)?.value ?? null;
+      const ship = document.getElementById("ad-shipping-enabled-yes")?.checked
+        ? true
+        : document.getElementById("ad-shipping-enabled-no")?.checked
+          ? false
+          : null;
+      const cond = K.conditionButton();
+      const condText = cond ? firstLine(cond.querySelector("div") || cond) : null;
+      return {
+        title: document.getElementById("ad-title")?.value || "",
+        description: document.getElementById("ad-description")?.value || "",
+        price: document.getElementById("ad-price-amount")?.value || "",
+        priceType: document.querySelector('input[name="priceType"]')?.value || null,
+        categoryId: K.categoryId(),
+        attributes: K.attributeFields()
+          .filter((f) => f.value && !/condition/.test(f.key))
+          .map((f) => ({ label: f.label, value: f.display })),
+        condition: condText && !/auswählen|bitte wählen/i.test(condText) ? condText : null,
+        shipping: ship,
+        buyNow: checkedVal("buyNow"),
+        images: [...document.querySelectorAll('input[type="hidden"][name^="adImages"][name$=".url"]')]
+          .map((i) => i.value.split("?")[0])
+          .filter(Boolean),
+      };
     },
 
     formState() {

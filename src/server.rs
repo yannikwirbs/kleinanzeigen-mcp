@@ -242,6 +242,14 @@ pub struct SendMessageArgs {
     pub confirm: bool,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ExportArgs {
+    /// Id of one of your own ads (see list_my_ads).
+    pub ad_id: u64,
+    /// Folder to write Anzeige.txt and the photos into (created if missing), e.g. D:\\Verkaufen\\Alt\\Rucksack.
+    pub folder: PathBuf,
+}
+
 fn default_true() -> bool {
     true
 }
@@ -600,6 +608,23 @@ impl KleinanzeigenServer {
         let r = self
             .with_page(Duration::from_secs(300), |page| async move {
                 account::update_price(&page, a.ad_id, a.price, a.price_type, a.dry_run).await
+            })
+            .await
+            .map_err(err)?;
+        to_json(&r)
+    }
+
+    #[tool(
+        name = "export_ad",
+        description = "Downloads one of your own ads into a folder: Anzeige.txt (title, description, price, category, \
+                       condition, attributes, shipping) plus the photos in full size. The folder can be re-published \
+                       with publish_ad_from_folder, e.g. to post an old ad fresh."
+    )]
+    async fn export_ad(&self, Parameters(a): Parameters<ExportArgs>) -> Result<String, String> {
+        let http = self.http.clone();
+        let r = self
+            .with_page(Duration::from_secs(180), |page| async move {
+                account::export_ad(&page, &http, a.ad_id, &a.folder).await
             })
             .await
             .map_err(err)?;

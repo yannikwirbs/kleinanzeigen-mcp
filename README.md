@@ -28,6 +28,7 @@ Fotos und Anzeigentext.
 | `update_ad_price` | ja | Nur Preis / Preistyp (Festpreis, VB, Zu verschenken) ändern |
 | `set_ad_state` | ja | Reserviert markieren, wieder aktivieren oder Laufzeit verlängern |
 | `reduce_stale_prices` | ja | Unverkaufte Anzeigen nach X Tagen um Y % senken (nie unter Mindestpreis) |
+| `export_ad` | ja | Eigene Anzeige als Ordner sichern (`Anzeige.txt` + Fotos in voller Größe), z. B. zum Neu-Einstellen |
 | `delete_ad` | ja | Eigene Anzeige löschen, z. B. wenn verkauft (nur mit `confirm: true`) |
 | `list_conversations` | ja | Nachrichten-Übersicht inkl. ungelesen und möglichen „Direkt kaufen“-Verkäufen |
 | `get_conversation` | ja | Alle Nachrichten einer Unterhaltung + Zahlungsstatus |
@@ -126,6 +127,7 @@ PLZ: 01309
   Werte zurückgegeben.
 - `ZUSTAND`: `Neu`, `Sehr Gut`, `Gut`, `In Ordnung` (optional).
 - `PLZ`: optional – nur nötig, wenn im Konto keine Adresse hinterlegt ist oder der Artikel woanders steht.
+- `MERKMAL`: optional, beliebig oft, z. B. `MERKMAL: Art = Camping & Outdoor` für Pflichtfelder der Kategorie.
 - Weitere Zeilen (z. B. eigene Notizen) werden ignoriert. Englische Schlüssel (`TITLE`, `DESCRIPTION`,
   `PRICE`, …) gehen auch.
 

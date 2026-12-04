@@ -51,6 +51,8 @@ fn key_of(line: &str) -> Option<(String, String)> {
         "BUY NOW",
         "PLZ",
         "ZIP",
+        "MERKMAL",
+        "ATTRIBUTE",
         "VERGLEICH (NICHT IN DIE ANZEIGE)",
         "VERGLEICH",
         "NOTES",
@@ -142,6 +144,16 @@ pub fn parse_ad_text(text: &str) -> Result<AdDraft> {
                 }
                 "DIREKT KAUFEN" | "BUY NOW" => ad.buy_now = Some(yes(&value)),
                 "PLZ" | "ZIP" => ad.zip_code = Some(value).filter(|v| !v.is_empty()),
+                // "MERKMAL: Art = Camping"
+                "MERKMAL" | "ATTRIBUTE" => {
+                    if let Some((k, v)) = value.split_once('=')
+                        && !k.trim().is_empty()
+                        && !v.trim().is_empty()
+                    {
+                        ad.attributes
+                            .insert(k.trim().to_string(), v.trim().to_string());
+                    }
+                }
                 _ => section = Some("ignore".into()),
             }
             continue;
@@ -192,6 +204,35 @@ pub fn load_ad_folder(dir: &Path) -> Result<AdDraft> {
     let mut ad = parse_ad_text(&text)?;
     ad.images = images_in(dir)?;
     Ok(ad)
+}
+
+/// Writes an Anzeige.txt that `parse_ad_text` reads back. The description comes last.
+pub fn render_ad_text(ad: &AdDraft) -> String {
+    let mut out = format!("ÜBERSCHRIFT: {}\n", ad.title);
+    let price = match (ad.price_type, ad.price) {
+        (PriceType::GiveAway, _) => "Zu verschenken".to_string(),
+        (PriceType::Negotiable, Some(p)) => format!("{p} € VB"),
+        (PriceType::Fixed, Some(p)) => format!("{p} €"),
+        (_, None) => String::new(),
+    };
+    out += &format!("PREIS: {price}\n");
+    if !ad.category.is_empty() {
+        out += &format!("KATEGORIE: {}\n", ad.category.join(" > "));
+    }
+    if let Some(c) = &ad.condition {
+        out += &format!("ZUSTAND: {c}\n");
+    }
+    for (k, v) in &ad.attributes {
+        out += &format!("MERKMAL: {k} = {v}\n");
+    }
+    if let Some(s) = ad.shipping {
+        out += &format!("VERSAND: {}\n", if s { "ja" } else { "nein" });
+    }
+    if let Some(b) = ad.buy_now {
+        out += &format!("DIREKT KAUFEN: {}\n", if b { "ja" } else { "nein" });
+    }
+    out += &format!("\nBESCHREIBUNG:\n{}\n", ad.description);
+    out
 }
 
 /// One prepared ad folder in an overview.
@@ -296,6 +337,38 @@ mod tests {
             (None, PriceType::GiveAway)
         );
         assert_eq!(parse_price_line("15 €"), (Some(15.0), PriceType::Fixed));
+    }
+
+    #[test]
+    fn attributes_and_description_last() {
+        let ad = parse_ad_text(
+            "ÜBERSCHRIFT: Rucksack\nPREIS: 40 € VB\nKATEGORIE: Freizeit, Hobby & Nachbarschaft > Sport & Camping\n\
+             MERKMAL: Art = Camping\nZUSTAND: Gut\nBESCHREIBUNG:\nZeile 1\nZeile 2\n",
+        )
+        .unwrap();
+        assert_eq!(
+            ad.attributes.get("Art").map(String::as_str),
+            Some("Camping")
+        );
+        assert_eq!(ad.condition.as_deref(), Some("Gut"));
+        assert_eq!(ad.description, "Zeile 1\nZeile 2");
+    }
+
+    #[test]
+    fn render_roundtrip() {
+        let mut ad = parse_ad_text(SAMPLE).unwrap();
+        ad.condition = Some("Sehr Gut".into());
+        ad.attributes.insert("Art".into(), "Mühlen".into());
+        let back = parse_ad_text(&render_ad_text(&ad)).unwrap();
+        assert_eq!(back.title, ad.title);
+        assert_eq!(back.description, ad.description);
+        assert_eq!(back.price, ad.price);
+        assert_eq!(back.price_type, ad.price_type);
+        assert_eq!(back.category, ad.category);
+        assert_eq!(back.condition, ad.condition);
+        assert_eq!(back.attributes, ad.attributes);
+        assert_eq!(back.shipping, ad.shipping);
+        assert_eq!(back.buy_now, ad.buy_now);
     }
 
     #[test]

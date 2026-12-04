@@ -884,3 +884,102 @@ pub async fn status_json(
         "browser_profile": profile.display().to_string(),
     }))
 }
+
+/// Saves one of the user's ads into `dir` as Anzeige.txt plus photos, so it can be
+/// re-published later with publish_ad_from_folder.
+pub async fn export_ad(
+    page: &Page,
+    http: &reqwest::Client,
+    ad_id: u64,
+    dir: &std::path::Path,
+) -> Result<Value> {
+    require_login(page).await?;
+    goto(
+        page,
+        &format!("{BASE_URL}/p-anzeige-bearbeiten.html?adId={ad_id}"),
+    )
+    .await?;
+    if !wait_until(
+        page,
+        "(() => { const t = document.getElementById('ad-title'); return t && t.value && !t.closest('astro-island[ssr]'); })()",
+        Duration::from_secs(20),
+    )
+    .await?
+    {
+        bail!(
+            "Bearbeiten-Formular für {ad_id} nicht geladen (aktuelle Seite: {})",
+            current_url(page).await
+        );
+    }
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let f = kamcp(page, "exportForm()").await?;
+    let category_id = f["categoryId"].as_str().unwrap_or_default().to_string();
+    let category: Vec<String> = if category_id.is_empty() {
+        vec![]
+    } else {
+        kamcp(page, &format!("categoryPath({})", q(&category_id)))
+            .await
+            .ok()
+            .and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default()
+    };
+    let price_type = match f["priceType"].as_str() {
+        Some("FIXED") => PriceType::Fixed,
+        Some("GIVE_AWAY") => PriceType::GiveAway,
+        _ => PriceType::Negotiable,
+    };
+    let mut ad = AdDraft {
+        title: f["title"].as_str().unwrap_or_default().to_string(),
+        description: f["description"].as_str().unwrap_or_default().to_string(),
+        price: f["price"]
+            .as_str()
+            .and_then(|p| p.trim().replace(',', ".").parse::<f64>().ok())
+            .map(|p| p.round() as u32),
+        price_type,
+        category,
+        condition: f["condition"].as_str().map(str::to_string),
+        shipping: f["shipping"].as_bool(),
+        buy_now: f["buyNow"].as_str().map(|v| v == "true"),
+        ..Default::default()
+    };
+    for a in f["attributes"].as_array().into_iter().flatten() {
+        if let (Some(l), Some(v)) = (a["label"].as_str(), a["value"].as_str())
+            && !l.is_empty()
+            && !v.is_empty()
+        {
+            ad.attributes.insert(l.to_string(), v.to_string());
+        }
+    }
+    if ad.title.is_empty() {
+        bail!("Anzeige {ad_id}: Titel konnte nicht gelesen werden");
+    }
+
+    std::fs::create_dir_all(dir).with_context(|| format!("{} nicht anlegbar", dir.display()))?;
+    let mut saved = Vec::new();
+    let mut warnings = Vec::new();
+    for (i, base) in f["images"].as_array().into_iter().flatten().enumerate() {
+        let Some(base) = base.as_str() else { continue };
+        let url = format!("{base}?rule=$_57.JPG");
+        let name = format!("foto_{:02}.jpg", i + 1);
+        match http.get(&url).send().await {
+            Ok(r) if r.status().is_success() => {
+                let bytes = r.bytes().await?;
+                std::fs::write(dir.join(&name), &bytes)?;
+                saved.push(name);
+            }
+            Ok(r) => warnings.push(format!("Foto {} nicht geladen: HTTP {}", i + 1, r.status())),
+            Err(e) => warnings.push(format!("Foto {} nicht geladen: {e}", i + 1)),
+        }
+    }
+    std::fs::write(dir.join("Anzeige.txt"), crate::folder::render_ad_text(&ad))?;
+    if ad.category.is_empty() {
+        warnings.push(format!("Kategorie {category_id} nicht in Namen übersetzbar – KATEGORIE in der Anzeige.txt ergänzen"));
+    }
+    Ok(json!({
+        "ad_id": ad_id,
+        "folder": dir.display().to_string(),
+        "ad": ad,
+        "photos": saved,
+        "warnings": warnings,
+    }))
+}
