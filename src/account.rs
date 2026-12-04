@@ -536,13 +536,41 @@ pub async fn publish(page: &Page, ad: &AdDraft, dry_run: bool) -> Result<FormRep
             ..Default::default()
         });
     }
-    submit_and_wait(page, &["Anzeige aufgeben"], form, warnings).await
+    let mut report = submit_and_wait(page, &["Anzeige aufgeben"], form, warnings).await?;
+    if let Some(id) = report.ad_id.clone() {
+        // Kleinanzeigen often holds new ads back for review; tell the user instead of looking lost.
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        match list_my_ads(page).await {
+            Ok(ads) if ads.iter().any(|a| id_matches(&a.id, &id)) => {
+                report.next_step = Some("Anzeige ist unter \"Meine Anzeigen\" sichtbar.".into());
+            }
+            Ok(_) => {
+                report.next_step = Some(
+                    "Von Kleinanzeigen angenommen, aber noch nicht unter \"Meine Anzeigen\" sichtbar – \
+                     vermutlich in Prüfung. Später mit list_my_ads nachsehen."
+                        .into(),
+                );
+            }
+            Err(e) => report
+                .warnings
+                .push(format!("Sichtbarkeit nicht geprüft: {e}")),
+        }
+    }
+    Ok(report)
+}
+
+fn id_matches(v: &Value, id: &str) -> bool {
+    match v {
+        Value::String(s) => s == id,
+        Value::Number(n) => n.to_string() == id,
+        _ => false,
+    }
 }
 
 async fn submit_and_wait(
     page: &Page,
     button_texts: &[&str],
-    form: Value,
+    mut form: Value,
     mut warnings: Vec<String>,
 ) -> Result<FormReport> {
     let before = current_url(page).await;
@@ -567,6 +595,7 @@ async fn submit_and_wait(
             .filter(|_| url.contains("bestaetigung"))
         {
             let id = id.split('&').next().unwrap_or(id).to_string();
+            form["url"] = Value::String(url.clone());
             return Ok(FormReport {
                 submitted: true,
                 ad_url: Some(format!("{BASE_URL}/s-anzeige/{id}")),
@@ -578,6 +607,7 @@ async fn submit_and_wait(
         }
         // Edit forms go back to "Meine Anzeigen" after saving.
         if url != before && url.contains("meine-anzeigen") {
+            form["url"] = Value::String(url.clone());
             return Ok(FormReport {
                 submitted: true,
                 form,
