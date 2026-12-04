@@ -127,6 +127,8 @@ PLZ: 01309
   Werte zurückgegeben.
 - `ZUSTAND`: `Neu`, `Sehr Gut`, `Gut`, `In Ordnung` (optional).
 - `PLZ`: optional – nur nötig, wenn im Konto keine Adresse hinterlegt ist oder der Artikel woanders steht.
+- `BESCHREIBUNG (BIS DATEIENDE):` statt `BESCHREIBUNG:` – alles danach gehört zur Beschreibung, auch Zeilen
+  wie „Zustand: gebraucht“. So schreibt `export_ad` seine Dateien.
 - `MERKMAL`: optional, beliebig oft, z. B. `MERKMAL: Art = Camping & Outdoor` für Pflichtfelder der Kategorie.
 - Weitere Zeilen (z. B. eigene Notizen) werden ignoriert. Englische Schlüssel (`TITLE`, `DESCRIPTION`,
   `PRICE`, …) gehen auch.

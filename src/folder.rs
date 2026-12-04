@@ -38,6 +38,7 @@ fn key_of(line: &str) -> Option<(String, String)> {
         "TITEL",
         "TITLE",
         "BESCHREIBUNG",
+        "BESCHREIBUNG (BIS DATEIENDE)",
         "DESCRIPTION",
         "PREIS",
         "PRICE",
@@ -104,9 +105,20 @@ pub fn parse_ad_text(text: &str) -> Result<AdDraft> {
     let mut description: Vec<String> = Vec::new();
     let mut ad = AdDraft::default();
     let mut section: Option<String> = None;
+    let mut seen: Vec<String> = Vec::new();
 
     for line in text.lines() {
-        if let Some((key, value)) = key_of(line) {
+        // Everything after "BESCHREIBUNG (BIS DATEIENDE):" is description, whatever it looks like.
+        if section.as_deref() == Some("desc_eof") {
+            description.push(line.to_string());
+            continue;
+        }
+        let parsed = key_of(line).filter(|(k, _)| {
+            // Inside a description, "Zustand: gebraucht" is text if ZUSTAND was already given above.
+            !(section.as_deref() == Some("desc") && seen.contains(k))
+        });
+        if let Some((key, value)) = parsed {
+            seen.push(key.clone());
             section = None;
             match key.as_str() {
                 "ÜBERSCHRIFT" | "UEBERSCHRIFT" | "TITEL" | "TITLE" => {
@@ -114,6 +126,12 @@ pub fn parse_ad_text(text: &str) -> Result<AdDraft> {
                         section = Some("title".into())
                     } else {
                         title = value
+                    }
+                }
+                "BESCHREIBUNG (BIS DATEIENDE)" => {
+                    section = Some("desc_eof".into());
+                    if !value.is_empty() {
+                        description.push(value)
                     }
                 }
                 "BESCHREIBUNG" | "DESCRIPTION" => {
@@ -231,7 +249,7 @@ pub fn render_ad_text(ad: &AdDraft) -> String {
     if let Some(b) = ad.buy_now {
         out += &format!("DIREKT KAUFEN: {}\n", if b { "ja" } else { "nein" });
     }
-    out += &format!("\nBESCHREIBUNG:\n{}\n", ad.description);
+    out += &format!("\nBESCHREIBUNG (BIS DATEIENDE):\n{}\n", ad.description);
     out
 }
 
@@ -359,6 +377,7 @@ mod tests {
         let mut ad = parse_ad_text(SAMPLE).unwrap();
         ad.condition = Some("Sehr Gut".into());
         ad.attributes.insert("Art".into(), "Mühlen".into());
+        ad.description += "\nZustand: gebraucht\nPREIS: steht im Text";
         let back = parse_ad_text(&render_ad_text(&ad)).unwrap();
         assert_eq!(back.title, ad.title);
         assert_eq!(back.description, ad.description);
@@ -369,6 +388,20 @@ mod tests {
         assert_eq!(back.attributes, ad.attributes);
         assert_eq!(back.shipping, ad.shipping);
         assert_eq!(back.buy_now, ad.buy_now);
+    }
+
+    #[test]
+    fn known_key_inside_description_is_text() {
+        // Files written by v0.2.1: ZUSTAND above, a "Zustand:" line inside the description.
+        let ad = parse_ad_text(
+            "ÜBERSCHRIFT: Barhocker\nPREIS: 30 € VB\nZUSTAND: Gut\n\nBESCHREIBUNG:\nZwei Hocker.\n\nZustand: Gebraucht. Kleine Delle.\n\nNur Abholung.\n",
+        )
+        .unwrap();
+        assert_eq!(ad.condition.as_deref(), Some("Gut"));
+        assert_eq!(
+            ad.description,
+            "Zwei Hocker.\n\nZustand: Gebraucht. Kleine Delle.\n\nNur Abholung."
+        );
     }
 
     #[test]
