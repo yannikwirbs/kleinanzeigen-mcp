@@ -30,6 +30,11 @@ Fotos und Anzeigentext.
 Browser-Fenster ausgefüllt, aber **nicht** abgeschickt, damit du es prüfen kannst. Kostenpflichtige Extras
 (Highlight, Top-Anzeige, …) werden immer abgewählt. Löschen braucht eine ausdrückliche Bestätigung.
 
+**Preisvergleich:** Beim Einstellen fragt der MCP den Preisvergleich von Kleinanzeigen ab und meldet ihn
+unter `price_check` (empfohlener Preis, typische Spanne, Einstufung wie „niedriger Preis“). Mit
+`raise_low_price: true` wird ein Preis unterhalb der typischen Spanne auf deren Untergrenze angehoben –
+gesenkt wird nie.
+
 ## Installation
 
 ### Fertiges Programm

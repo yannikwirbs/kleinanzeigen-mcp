@@ -65,6 +65,10 @@ pub struct AdDraft {
     /// true for a "Gesuch" (wanted ad) instead of an offer.
     #[serde(default)]
     pub wanted: bool,
+    /// true: if Kleinanzeigen's price comparison rates the price below the typical range,
+    /// raise it to the lower end of that range. Prices are never lowered.
+    #[serde(default)]
+    pub raise_low_price: bool,
 }
 
 impl AdDraft {
@@ -118,5 +122,49 @@ pub fn condition_value(input: &str) -> Option<&'static str> {
         "gut" | "ok" | "good" => Some("ok"),
         "in ordnung" | "alright" | "akzeptabel" | "gebraucht" => Some("alright"),
         _ => None,
+    }
+}
+
+/// Kleinanzeigen's rating of a price, same wording as the price comparison in the ad form.
+pub fn price_label(
+    price: u32,
+    recommended: u32,
+    typical: (u32, u32),
+    range: Option<(u32, u32)>,
+) -> &'static str {
+    if price == recommended {
+        return "Empfohlener Preis";
+    }
+    if let Some((lo, hi)) = range {
+        if price < lo {
+            return "sehr niedriger Preis";
+        }
+        if price > hi {
+            return "sehr hoher Preis";
+        }
+    }
+    if price < typical.0 {
+        "niedriger Preis"
+    } else if price > typical.1 {
+        "hoher Preis"
+    } else {
+        "typischer Preis"
+    }
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::price_label;
+
+    #[test]
+    fn labels_follow_the_form() {
+        let t = (5, 16);
+        let r = Some((3, 27));
+        assert_eq!(price_label(10, 10, t, r), "Empfohlener Preis");
+        assert_eq!(price_label(2, 10, t, r), "sehr niedriger Preis");
+        assert_eq!(price_label(3, 10, t, r), "niedriger Preis");
+        assert_eq!(price_label(5, 10, t, r), "typischer Preis");
+        assert_eq!(price_label(20, 10, t, r), "hoher Preis");
+        assert_eq!(price_label(30, 10, t, r), "sehr hoher Preis");
     }
 }

@@ -1,6 +1,6 @@
 //! Everything that needs the signed-in Kleinanzeigen session (runs inside the managed Chrome).
 
-use crate::ad::{AdDraft, PriceType, condition_value};
+use crate::ad::{AdDraft, PriceType, condition_value, price_label};
 use crate::browser::{self, current_url, eval, eval_value, goto, kamcp, set_text, wait_until};
 use crate::search::BASE_URL;
 use anyhow::{Context, Result, anyhow, bail};
@@ -184,6 +184,9 @@ pub struct FormReport {
     /// Snapshot of the filled form as Kleinanzeigen sees it.
     pub form: Value,
     pub warnings: Vec<String>,
+    /// Kleinanzeigen's price comparison for this ad, if available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub price_check: Option<Value>,
     pub next_step: Option<String>,
 }
 
@@ -472,9 +475,16 @@ pub async fn publish(page: &Page, ad: &AdDraft, dry_run: bool) -> Result<FormRep
     }
 
     select_price_type(page, ad.price_type, &mut warnings).await?;
-    if let Some(p) = ad.price
+    let mut price_check = None;
+    if let Some(mut p) = ad.price
         && ad.price_type != PriceType::GiveAway
     {
+        if let Some((check, new_price)) =
+            check_price(page, p, ad.raise_low_price, &mut warnings).await
+        {
+            p = new_price;
+            price_check = Some(check);
+        }
         set_text(page, "#ad-price-amount", &p.to_string()).await?;
     }
     tokio::time::sleep(Duration::from_millis(800)).await;
@@ -516,6 +526,7 @@ pub async fn publish(page: &Page, ad: &AdDraft, dry_run: bool) -> Result<FormRep
             dry_run: true,
             form,
             warnings,
+            price_check,
             next_step: Some(
                 "Formular ist im Browser-Fenster ausgefüllt, aber NICHT abgeschickt. Prüfen und dann \
                  publish_ad mit dry_run=false aufrufen (oder im Fenster selbst auf \"Anzeige aufgeben\" klicken)."
@@ -537,6 +548,7 @@ pub async fn publish(page: &Page, ad: &AdDraft, dry_run: bool) -> Result<FormRep
         });
     }
     let mut report = submit_and_wait(page, &["Anzeige aufgeben"], form, warnings).await?;
+    report.price_check = price_check;
     if let Some(id) = report.ad_id.clone() {
         // Kleinanzeigen often holds new ads back for review; tell the user instead of looking lost.
         tokio::time::sleep(Duration::from_secs(3)).await;
@@ -565,6 +577,52 @@ fn id_matches(v: &Value, id: &str) -> bool {
         Value::Number(n) => n.to_string() == id,
         _ => false,
     }
+}
+
+/// Asks Kleinanzeigen's price comparison about `price`. Returns the report entry and the price to use
+/// (raised to the lower end of the typical range if `raise_low` is set and the price is below it).
+async fn check_price(
+    page: &Page,
+    price: u32,
+    raise_low: bool,
+    warnings: &mut Vec<String>,
+) -> Option<(Value, u32)> {
+    let r = match kamcp(page, "priceRecommendation()").await {
+        Ok(r) => r,
+        Err(e) => {
+            warnings.push(format!("Preisvergleich nicht abrufbar: {e}"));
+            return None;
+        }
+    };
+    if !r["ok"].as_bool().unwrap_or(false) {
+        return None;
+    }
+    let num = |k: &str| r[k].as_f64().map(|v| v.round() as u32);
+    let (Some(recommended), Some(min), Some(max)) =
+        (num("recommended"), num("typicalMin"), num("typicalMax"))
+    else {
+        return None;
+    };
+    let range = num("lowest").zip(num("highest"));
+    let label = price_label(price, recommended, (min, max), range);
+    let mut new_price = price;
+    if raise_low && price < min {
+        new_price = min;
+        warnings.push(format!(
+            "Preis von {price} € auf {min} € angehoben – Kleinanzeigen stuft {price} € als \"{label}\" ein \
+             (typisch {min}–{max} €)."
+        ));
+    }
+    let check = serde_json::json!({
+        "requested_price": price,
+        "label": label,
+        "price": new_price,
+        "label_after": price_label(new_price, recommended, (min, max), range),
+        "recommended": recommended,
+        "typical_range": [min, max],
+        "comparable_ads": r["comparableAds"],
+    });
+    Some((check, new_price))
 }
 
 async fn submit_and_wait(

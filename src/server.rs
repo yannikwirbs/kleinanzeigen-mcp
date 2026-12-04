@@ -121,6 +121,9 @@ pub struct FolderArgs {
     /// Postcode, if the account has no address or the item is elsewhere (overrides PLZ: in the file).
     #[serde(default)]
     pub zip_code: Option<String>,
+    /// true: raise a price that Kleinanzeigen rates below the typical range to its lower end.
+    #[serde(default)]
+    pub raise_low_price: bool,
     /// true (default): fill the form but don't submit. false: submit.
     #[serde(default = "default_true")]
     pub dry_run: bool,
@@ -488,6 +491,7 @@ impl KleinanzeigenServer {
         if let Some(z) = a.zip_code {
             ad.zip_code = Some(z);
         }
+        ad.raise_low_price = a.raise_low_price;
         let dry = a.dry_run;
         let r = self
             .with_page(Duration::from_secs(420), |page| async move {

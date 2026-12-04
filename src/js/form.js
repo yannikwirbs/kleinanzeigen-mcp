@@ -276,6 +276,58 @@
       return [...new Set(texts)];
     },
 
+    // Kleinanzeigen's own price comparison ("Preisvergleich aktiver Angebote") for the current
+    // title, category and attributes. The answer comes in Astro's devalue format.
+    async priceRecommendation() {
+      const categoryId = Number(K.categoryId());
+      const title = document.getElementById("ad-title")?.value || "";
+      if (!categoryId || !title) return { ok: false, error: "Titel oder Kategorie fehlt" };
+      const attributes = {};
+      for (const i of document.querySelectorAll('input[type="hidden"][name^="attributeMap["]')) {
+        if (i.value) attributes[i.name.slice(13, -1)] = i.value;
+      }
+      const r = await fetch("/_actions/postListingWeb.suggestions.getPriceRecommendations/", {
+        method: "POST",
+        credentials: "include",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({ title, categoryId, attributes, posterType: "PRIVATE" }),
+      });
+      if (!r.ok) return { ok: false, error: `HTTP ${r.status}` };
+      const flat = await r.json();
+      const memo = new Map();
+      const hydrate = (i) => {
+        if (typeof i !== "number" || i < 0) return null;
+        if (memo.has(i)) return memo.get(i);
+        const v = flat[i];
+        if (Array.isArray(v)) {
+          if (typeof v[0] === "string") return null; // special types (Date, Map, …) – not needed
+          const out = [];
+          memo.set(i, out);
+          v.forEach((x) => out.push(hydrate(x)));
+          return out;
+        }
+        if (v && typeof v === "object") {
+          const o = {};
+          memo.set(i, o);
+          for (const k in v) o[k] = hydrate(v[k]);
+          return o;
+        }
+        return v;
+      };
+      const d = Array.isArray(flat) ? hydrate(0) : null;
+      if (!d || d.recommendedPrice == null) return { ok: false, error: "keine Preisempfehlung" };
+      const range = (d.priceRange || []).map((x) => x.price);
+      return {
+        ok: true,
+        recommended: d.recommendedPrice,
+        typicalMin: d.minTypicalRange,
+        typicalMax: d.maxTypicalRange,
+        lowest: range.length ? Math.min(...range) : null,
+        highest: range.length ? Math.max(...range) : null,
+        comparableAds: (d.ads || []).length,
+      };
+    },
+
     formState() {
       const priceTypeInput = document.querySelector('input[name="priceType"]');
       const checked = (name) => document.querySelector(`input[name="${name}"]:checked`)?.value ?? null;
