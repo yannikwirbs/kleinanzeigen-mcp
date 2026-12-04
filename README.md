@@ -24,7 +24,7 @@ Fotos und Anzeigentext.
 | `publish_ad_from_folder` | ja | Dasselbe aus einem Ordner mit `Anzeige.txt` + Fotos |
 | `overview_folders` | (ja) | Alle vorbereiteten Ordner auf einen Blick, inkl. „schon online?“ |
 | `submit_open_form` | ja | Formular so abschicken, wie es gerade im Fenster steht (z. B. nach Handänderung) |
-| `update_ad` | ja | Eigene Anzeige bearbeiten: Titel, Beschreibung, Preis, Preistyp, Fotos ersetzen |
+| `update_ad` | ja | Eigene Anzeige bearbeiten: Titel, Beschreibung, Preis, Preistyp, Merkmale, Zustand, Fotos ersetzen |
 | `update_ad_price` | ja | Nur Preis / Preistyp (Festpreis, VB, Zu verschenken) ändern |
 | `set_ad_state` | ja | Reserviert markieren, wieder aktivieren oder Laufzeit verlängern |
 | `reduce_stale_prices` | ja | Unverkaufte Anzeigen nach X Tagen um Y % senken (nie unter Mindestpreis) |

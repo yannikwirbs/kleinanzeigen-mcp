@@ -178,6 +178,12 @@ pub struct UpdateAdArgs {
     /// Replaces ALL photos with these files (absolute paths, max. 20).
     #[serde(default)]
     pub images: Option<Vec<PathBuf>>,
+    /// Category attributes by label or field id, e.g. {"Farbe": "Schwarz"}.
+    #[serde(default)]
+    pub attributes: std::collections::BTreeMap<String, String>,
+    /// Condition: "Neu", "Sehr Gut", "Gut" or "In Ordnung".
+    #[serde(default)]
+    pub condition: Option<String>,
     /// true (default): fill in the edit form but don't save. false: save.
     #[serde(default = "default_true")]
     pub dry_run: bool,
@@ -648,7 +654,7 @@ impl KleinanzeigenServer {
 
     #[tool(
         name = "update_ad",
-        description = "Edits one of your own ads: title, description, price, price type and/or photos (replaces all). \
+        description = "Edits one of your own ads: title, description, price, price type, attributes, condition and/or photos (replaces all). \
                        dry_run defaults to true (fill the edit form only)."
     )]
     async fn update_ad(&self, Parameters(a): Parameters<UpdateAdArgs>) -> Result<String, String> {
@@ -658,17 +664,18 @@ impl KleinanzeigenServer {
             price: a.price,
             price_type: a.price_type,
             images: a.images,
+            attributes: a.attributes,
+            condition: a.condition,
         };
         if edit.title.is_none()
             && edit.description.is_none()
             && edit.price.is_none()
             && edit.price_type.is_none()
             && edit.images.is_none()
+            && edit.attributes.is_empty()
+            && edit.condition.is_none()
         {
-            return Err(
-                "Nichts zu ändern: title, description, price, price_type oder images angeben"
-                    .into(),
-            );
+            return Err("Nichts zu ändern: title, description, price, price_type, images, attributes oder condition angeben".into());
         }
         let (id, dry) = (a.ad_id, a.dry_run);
         let r = self

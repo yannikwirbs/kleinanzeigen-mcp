@@ -275,16 +275,39 @@ async fn choose_category(page: &Page, want: &[String], warnings: &mut Vec<String
     Ok(())
 }
 
-async fn fill_attributes(page: &Page, ad: &AdDraft, warnings: &mut Vec<String>) -> Result<()> {
+async fn set_condition(page: &Page, c: &str, warnings: &mut Vec<String>) -> Result<()> {
+    match condition_value(c) {
+        Some(v) => {
+            let r = kamcp(page, &format!("setCondition({})", q(v))).await?;
+            if !r["ok"].as_bool().unwrap_or(false) {
+                warnings.push(format!("Zustand: {}", r["error"]));
+            }
+        }
+        None => warnings.push(format!(
+            "Unbekannter Zustand \"{c}\" – erlaubt: Neu, Sehr Gut, Gut, In Ordnung"
+        )),
+    }
+    Ok(())
+}
+
+fn field_matches(f: &Value, key: &str) -> bool {
+    let k = key.to_lowercase();
+    f["key"]
+        .as_str()
+        .is_some_and(|id| id.to_lowercase() == k || id.to_lowercase().ends_with(&format!(".{k}")))
+        || f["label"].as_str().is_some_and(|l| l.to_lowercase() == k)
+}
+
+async fn fill_attributes(
+    page: &Page,
+    attributes: &std::collections::BTreeMap<String, String>,
+    warnings: &mut Vec<String>,
+) -> Result<()> {
     let fields = kamcp(page, "attributeFields()").await?;
     let fields = fields.as_array().cloned().unwrap_or_default();
-    for (key, value) in &ad.attributes {
+    for (key, value) in attributes {
         let k = key.to_lowercase();
-        let field = fields.iter().find(|f| {
-            f["key"].as_str().is_some_and(|id| {
-                id.to_lowercase() == k || id.to_lowercase().ends_with(&format!(".{k}"))
-            }) || f["label"].as_str().is_some_and(|l| l.to_lowercase() == k)
-        });
+        let field = fields.iter().find(|f| field_matches(f, key));
         let Some(field) = field else {
             if k == "zustand" || k == "condition" {
                 continue; // handled separately
@@ -322,6 +345,15 @@ async fn fill_attributes(page: &Page, ad: &AdDraft, warnings: &mut Vec<String>) 
                 "Pflichtfeld \"{}\" ist leer. Über attributes setzen, mögliche Werte: {}",
                 f["label"].as_str().unwrap_or(id),
                 opts
+            ));
+        } else if !f["value"].as_str().unwrap_or_default().is_empty()
+            && !attributes.keys().any(|k| field_matches(f, k))
+        {
+            // Kleinanzeigen guesses some attributes from the title (e.g. "Braun" -> colour brown).
+            warnings.push(format!(
+                "Hinweis: Kleinanzeigen hat \"{} = {}\" selbst eingetragen – bitte prüfen, ggf. über attributes korrigieren.",
+                f["label"].as_str().unwrap_or_default(),
+                f["display"].as_str().unwrap_or_default()
             ));
         }
     }
@@ -428,7 +460,7 @@ pub async fn publish(page: &Page, ad: &AdDraft, dry_run: bool) -> Result<FormRep
     choose_category(page, &ad.category, &mut warnings).await?;
 
     set_text(page, "#ad-description", &ad.description).await?;
-    fill_attributes(page, ad, &mut warnings).await?;
+    fill_attributes(page, &ad.attributes, &mut warnings).await?;
 
     let condition = ad.condition.clone().or_else(|| {
         ad.attributes
@@ -437,17 +469,7 @@ pub async fn publish(page: &Page, ad: &AdDraft, dry_run: bool) -> Result<FormRep
             .map(|(_, v)| v.clone())
     });
     if let Some(c) = condition {
-        match condition_value(&c) {
-            Some(v) => {
-                let r = kamcp(page, &format!("setCondition({})", q(v))).await?;
-                if !r["ok"].as_bool().unwrap_or(false) {
-                    warnings.push(format!("Zustand: {}", r["error"]));
-                }
-            }
-            None => warnings.push(format!(
-                "Unbekannter Zustand \"{c}\" – erlaubt: Neu, Sehr Gut, Gut, In Ordnung"
-            )),
-        }
+        set_condition(page, &c, &mut warnings).await?;
     }
 
     if let Some(ship) = ad.shipping {
@@ -764,6 +786,9 @@ pub struct AdEdit {
     pub price_type: Option<PriceType>,
     /// Replaces all photos of the ad.
     pub images: Option<Vec<std::path::PathBuf>>,
+    /// Category attributes to set, by label or field id (e.g. "Farbe" -> "Schwarz").
+    pub attributes: std::collections::BTreeMap<String, String>,
+    pub condition: Option<String>,
 }
 
 /// Edits an existing ad via Kleinanzeigen's edit form.
@@ -816,6 +841,14 @@ pub async fn update_ad(
     }
     if let Some(d) = &edit.description {
         set_text(page, "#ad-description", d).await?;
+    }
+    if !edit.attributes.is_empty() {
+        fill_attributes(page, &edit.attributes, &mut warnings).await?;
+        // Only report on what was asked for when editing.
+        warnings.retain(|w| !w.starts_with("Hinweis: Kleinanzeigen hat"));
+    }
+    if let Some(c) = &edit.condition {
+        set_condition(page, c, &mut warnings).await?;
     }
     if let Some(pt) = edit.price_type {
         select_price_type(page, pt, &mut warnings).await?;
