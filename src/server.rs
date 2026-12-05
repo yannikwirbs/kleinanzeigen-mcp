@@ -126,6 +126,12 @@ pub struct FolderArgs {
     /// true: raise a price that Kleinanzeigen rates below the typical range to its lower end.
     #[serde(default)]
     pub raise_low_price: bool,
+    /// Overrides the price from the file (whole euros).
+    #[serde(default)]
+    pub price: Option<u32>,
+    /// Overrides the price type from the file.
+    #[serde(default)]
+    pub price_type: Option<PriceType>,
     /// true (default): fill the form but don't submit. false: submit.
     #[serde(default = "default_true")]
     pub dry_run: bool,
@@ -590,6 +596,12 @@ impl KleinanzeigenServer {
             ad.zip_code = Some(z);
         }
         ad.raise_low_price = a.raise_low_price;
+        if let Some(p) = a.price {
+            ad.price = Some(p);
+        }
+        if let Some(t) = a.price_type {
+            ad.price_type = t;
+        }
         let dry = a.dry_run;
         let r = self
             .with_page(Duration::from_secs(420), |page| async move {

@@ -747,6 +747,14 @@ async fn submit_and_wait(
                 ..Default::default()
             });
         }
+        // After saving an edit Kleinanzeigen offers paid "Hochschieben"; always take the free way out.
+        if url == before
+            && let Ok(v) = kamcp(page, "declineUpsell()").await
+            && let Some(t) = v.as_str()
+        {
+            warnings.push(format!("Kostenpflichtiges Angebot übersprungen (\"{t}\")."));
+            continue;
+        }
         if url == before && started.elapsed() > Duration::from_secs(4) {
             let errors = kamcp(page, "errors()").await.unwrap_or(Value::Null);
             if errors.as_array().is_some_and(|a| !a.is_empty()) {

@@ -397,6 +397,22 @@
       };
     },
 
+    // Upsell dialog after saving ("Hochschieben für 2,99 €" / "Ohne Hochschieben weiter"):
+    // clicks only the free "without …" button and returns its text.
+    declineUpsell() {
+      for (const d of document.querySelectorAll("dialog[open], [role=dialog], [aria-modal=true]")) {
+        const b = [...d.querySelectorAll("button, a")].find(
+          (x) => /^\s*Ohne\b.*\bweiter\s*$/i.test(x.innerText || "") && !/€/.test(x.innerText || ""),
+        );
+        if (b) {
+          const t = b.innerText.trim();
+          b.click();
+          return t;
+        }
+      }
+      return null;
+    },
+
     formState() {
       const priceTypeInput = document.querySelector('input[name="priceType"]');
       const checked = (name) => document.querySelector(`input[name="${name}"]:checked`)?.value ?? null;
